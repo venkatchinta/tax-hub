@@ -1,0 +1,3 @@
+date,type,asset,quantity,usd_value
+2025-06-01T11:30:00Z,transfer_in,ETH,4.985,14955.00
+2025-10-12T14:00:00Z,spend,ETH,0.5,1650.00

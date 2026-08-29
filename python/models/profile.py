@@ -1,0 +1,57 @@
+"""The tax profile: the user's answer to 'what documents do I expect this year?'"""
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+FilingStatus = Literal[
+    "single",
+    "married_filing_jointly",
+    "married_filing_separately",
+    "head_of_household",
+    "qualifying_surviving_spouse",
+]
+
+
+class Employer(BaseModel):
+    name: str
+    expects_w2: bool = True
+
+
+class BrokerageAccount(BaseModel):
+    institution: str
+    expects_1099_b: bool = True
+    expects_1099_div: bool = True
+    expects_1099_int: bool = False
+
+
+class RentalProperty(BaseModel):
+    label: str = Field(..., description="Short name, e.g. 'Maple St'")
+    address: str | None = None
+    has_mortgage: bool = True
+    mortgage_servicer: str | None = None
+    has_hoa: bool = False
+
+
+class PrimaryHome(BaseModel):
+    address: str | None = None
+    has_mortgage: bool = True
+    mortgage_servicer: str | None = None
+
+
+class TaxProfile(BaseModel):
+    filing_status: FilingStatus = "married_filing_jointly"
+    employers: list[Employer] = Field(default_factory=list)
+    brokerages: list[BrokerageAccount] = Field(default_factory=list)
+    primary_home: PrimaryHome | None = None
+    rentals: list[RentalProperty] = Field(default_factory=list)
+    has_hsa: bool = False
+    hsa_custodian: str | None = None
+    has_crypto: bool = False
+    crypto_exchanges: list[str] = Field(default_factory=list)
+    has_student_loans: bool = False
+    has_marketplace_insurance: bool = False
+    has_k1: bool = False
+    made_estimated_payments: bool = False
+    notes: str | None = None

@@ -1,0 +1,881 @@
+"""Tax Document Hub — local FastAPI sidecar.
+
+Binds to 127.0.0.1 only. Nothing here reaches the network beyond localhost.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import shutil
+import sys
+import tempfile
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, UploadFile, File, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+import checklist as checklist_builder  # noqa: E402
+import expenses  # noqa: E402
+from crypto import form8949, ledger  # noqa: E402
+from issues import engine as issues_engine, snapshot as snapshots  # noqa: E402
+from output import package as output_package  # noqa: E402
+from output.package import NotReadyError  # noqa: E402
+from crypto.parsers import CryptoParseError  # noqa: E402
+import ollama_client as ollama  # noqa: E402
+import pipeline  # noqa: E402
+import receipts as receipts_module  # noqa: E402
+import rules as rules_engine  # noqa: E402
+from csv_import import CSVImportError  # noqa: E402
+from db import connection, repository as repo  # noqa: E402
+from embeddings.service import EmbeddingService  # noqa: E402
+from extractors.validators import current_tax_year_default  # noqa: E402
+from models import schedule_e  # noqa: E402
+from models.profile import TaxProfile  # noqa: E402
+
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s"
+)
+log = logging.getLogger("taxhub")
+
+app = FastAPI(title="Tax Document Hub Sidecar", version="1.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "file://"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+DATA_ROOT: Path = Path.home() / "Documents" / "TaxHub"
+conn = None
+REINDEX_JOBS: dict[str, dict] = {}
+
+
+def startup(data_root: Path) -> None:
+    global DATA_ROOT, conn
+    DATA_ROOT = data_root
+    DATA_ROOT.mkdir(parents=True, exist_ok=True)
+    conn = connection.connect(DATA_ROOT / "app.db")
+    connection.migrate(conn)
+
+    # Guard against mixing vector spaces if the embed model ever changes.
+    stored = connection.get_setting(conn, "embed_model")
+    if stored and stored != ollama.MODEL_EMBED:
+        log.warning("embedding model changed %s -> %s; rebuilding vectors", stored, ollama.MODEL_EMBED)
+        connection.reset_vector_space(conn)
+    connection.set_setting(conn, "embed_model", ollama.MODEL_EMBED)
+
+
+# ---- health ------------------------------------------------------------
+
+@app.get("/health")
+def health() -> dict:
+    status = ollama.health()
+    embeddings = EmbeddingService(conn)
+    return {
+        "status": "ok" if status["reachable"] and not status["models_missing"] else "setup_required",
+        "ollama": {
+            "reachable": status["reachable"],
+            "models_available": status["models_available"],
+            "models_missing": status["models_missing"],
+        },
+        "embeddings": {
+            "enabled": embeddings.enabled(),
+            "model": ollama.MODEL_EMBED,
+            "dim": connection.EMBED_DIM,
+            "vec_extension": connection.vec_available(),
+        },
+        "db_schema_version": conn.execute(
+            "SELECT MAX(version) AS v FROM schema_version"
+        ).fetchone()["v"],
+        "data_root": str(DATA_ROOT),
+    }
+
+
+# ---- years and profile -------------------------------------------------
+
+class ProfileBody(BaseModel):
+    profile: TaxProfile
+
+
+@app.get("/years")
+def get_years() -> dict:
+    years = repo.list_years(conn)
+    return {"years": years, "default_year": years[0] if years else current_tax_year_default()}
+
+
+@app.get("/years/{year}/profile")
+def get_profile(year: int) -> dict:
+    profile = repo.get_profile(conn, year)
+    if not profile:
+        raise HTTPException(404, f"No profile for {year}")
+    return profile.model_dump()
+
+
+@app.put("/years/{year}/profile")
+def put_profile(year: int, body: ProfileBody) -> dict:
+    repo.upsert_tax_year(conn, year, body.profile)
+    repo.replace_checklist(conn, year, checklist_builder.build(body.profile))
+    for folder in ("01_Income", "02_Primary_Home", "03_Rental", "04_HSA", "05_Other", "99_Generated"):
+        (DATA_ROOT / "years" / str(year) / folder).mkdir(parents=True, exist_ok=True)
+
+    properties = expenses.ensure_properties(
+        conn, year, [r.label for r in body.profile.rentals if r.label.strip()]
+    )
+    for prop in properties:
+        (DATA_ROOT / "years" / str(year) / "03_Rental" / prop["label"] / "Expenses" / "imports").mkdir(
+            parents=True, exist_ok=True
+        )
+        (DATA_ROOT / "years" / str(year) / "03_Rental" / prop["label"] / "Expenses" / "receipts").mkdir(
+            parents=True, exist_ok=True
+        )
+
+    accounts = ledger.ensure_accounts(conn, year, body.profile.crypto_exchanges)
+
+    return {
+        "profile": body.profile.model_dump(),
+        "checklist": repo.list_checklist(conn, year),
+        "properties": properties,
+        "crypto_accounts": accounts,
+    }
+
+
+# ---- checklist and dashboard -------------------------------------------
+
+@app.get("/years/{year}/checklist")
+def get_checklist(year: int) -> dict:
+    return {"items": repo.list_checklist(conn, year), "readiness": repo.readiness(conn, year)}
+
+
+@app.get("/years/{year}/dashboard")
+def get_dashboard(year: int) -> dict:
+    items = repo.list_checklist(conn, year)
+    documents = repo.list_documents(conn, year)
+    by_category: dict[str, list] = {}
+    for item in items:
+        by_category.setdefault(item["category"], []).append(item)
+    return {
+        "year": year,
+        "readiness": repo.readiness(conn, year),
+        "categories": by_category,
+        "documents": documents,
+        "needs_review": [d for d in documents if d["status"] in ("extracted", "error")],
+        "issues": issues_engine.counts(conn, year),
+        "gate": issues_engine.readiness(conn, year),
+    }
+
+
+# ---- documents ---------------------------------------------------------
+
+@app.post("/years/{year}/documents")
+async def upload_document(year: int, file: UploadFile = File(...)) -> dict:
+    if not repo.get_profile(conn, year):
+        raise HTTPException(400, f"Set up a profile for {year} before adding documents.")
+
+    staging = Path(tempfile.gettempdir()) / f"taxhub_{uuid.uuid4().hex}{Path(file.filename).suffix}"
+    with staging.open("wb") as out:
+        shutil.copyfileobj(file.file, out)
+
+    try:
+        return pipeline.ingest(conn, DATA_ROOT, year, staging, file.filename)
+    except Exception as exc:
+        staging.unlink(missing_ok=True)
+        log.exception("ingest failed")
+        raise HTTPException(500, f"Could not process {file.filename}: {exc}") from exc
+
+
+@app.get("/years/{year}/documents")
+def get_documents(year: int) -> dict:
+    return {"documents": repo.list_documents(conn, year)}
+
+
+@app.get("/years/{year}/documents/search")
+def search_documents(year: int, q: str = Query(...), k: int = 10) -> dict:
+    results = EmbeddingService(conn).search_documents(q, year, k)
+    return {"query": q, "results": results, "semantic": EmbeddingService(conn).enabled()}
+
+
+@app.get("/documents/{doc_id}")
+def get_document(doc_id: int) -> dict:
+    doc = repo.get_document(conn, doc_id)
+    if not doc:
+        raise HTTPException(404, "Document not found")
+    return doc
+
+
+class FieldsBody(BaseModel):
+    fields: dict
+    doc_type: str | None = None
+    source: str | None = None
+    notes: str | None = None
+
+
+@app.put("/documents/{doc_id}/fields")
+def put_fields(doc_id: int, body: FieldsBody) -> dict:
+    doc = repo.get_document(conn, doc_id)
+    if not doc:
+        raise HTTPException(404, "Document not found")
+
+    updates: dict = {
+        "extracted_json": json.dumps(body.fields),
+        "status": "verified",
+        "verified_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    if body.doc_type:
+        updates["doc_type"] = body.doc_type
+    if body.source is not None:
+        updates["source"] = body.source
+    if body.notes is not None:
+        updates["verification_notes"] = body.notes
+
+    repo.update_document(conn, doc_id, **updates)
+    repo.set_checklist_status_for_document(conn, doc_id, "verified")
+
+    embeddings = EmbeddingService(conn)
+    if embeddings.enabled():
+        updated = repo.get_document(conn, doc_id)
+        embeddings.upsert_document(
+            doc_id,
+            embeddings.document_text(
+                updated["doc_type"], updated["source"], updated["original_filename"], updated["raw_text"]
+            ),
+        )
+    return repo.get_document(conn, doc_id)
+
+
+@app.post("/documents/{doc_id}/reextract")
+def post_reextract(doc_id: int) -> dict:
+    try:
+        return pipeline.reextract(conn, DATA_ROOT, doc_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/documents/{doc_id}/file")
+def get_file(doc_id: int):
+    doc = repo.get_document(conn, doc_id)
+    if not doc:
+        raise HTTPException(404, "Document not found")
+    path = Path(doc["file_path"])
+    if not path.exists():
+        raise HTTPException(404, f"File missing on disk: {path}")
+    return FileResponse(path, filename=doc["original_filename"])
+
+
+@app.delete("/documents/{doc_id}")
+def delete_document(doc_id: int) -> dict:
+    doc = repo.get_document(conn, doc_id)
+    if not doc:
+        raise HTTPException(404, "Document not found")
+
+    trash = DATA_ROOT / "years" / str(doc["tax_year"]) / "_trash"
+    trash.mkdir(parents=True, exist_ok=True)
+    source_path = Path(doc["file_path"])
+    if source_path.exists():
+        shutil.move(str(source_path), trash / source_path.name)
+
+    EmbeddingService(conn).delete_document(doc_id)
+    repo.unlink_document(conn, doc_id)
+    repo.delete_document(conn, doc_id)
+    return {"deleted": doc_id, "moved_to": str(trash)}
+
+
+# ---- embeddings --------------------------------------------------------
+
+@app.post("/embeddings/reindex")
+def reindex(year: int | None = None) -> dict:
+    embeddings = EmbeddingService(conn)
+    embeddings.refresh_availability()
+    if not embeddings.enabled():
+        raise HTTPException(400, "Embeddings are unavailable. Pull nomic-embed-text and retry.")
+
+    job_id = uuid.uuid4().hex[:8]
+    sql = "SELECT id, doc_type, source, original_filename, raw_text FROM documents"
+    params: tuple = ()
+    if year is not None:
+        sql += " WHERE tax_year = ?"
+        params = (year,)
+    rows = conn.execute(sql, params).fetchall()
+
+    REINDEX_JOBS[job_id] = {"total": len(rows), "done": 0, "status": "running"}
+    for row in rows:
+        embeddings.upsert_document(
+            row["id"],
+            embeddings.document_text(
+                row["doc_type"], row["source"], row["original_filename"], row["raw_text"]
+            ),
+        )
+        REINDEX_JOBS[job_id]["done"] += 1
+    REINDEX_JOBS[job_id]["status"] = "complete"
+    return {"job_id": job_id, **REINDEX_JOBS[job_id]}
+
+
+@app.get("/embeddings/reindex/{job_id}")
+def reindex_status(job_id: str) -> dict:
+    if job_id not in REINDEX_JOBS:
+        raise HTTPException(404, "Unknown job")
+    return {"job_id": job_id, **REINDEX_JOBS[job_id]}
+
+
+# =======================================================================
+# Milestone 2 — rental expenses
+# =======================================================================
+
+@app.get("/categories")
+def get_categories() -> dict:
+    return {
+        "categories": [
+            {
+                "code": c.code,
+                "line": c.line,
+                "label": c.label,
+                "hint": c.prompt_hint,
+                "counts_toward_schedule_e": c.counts_toward_schedule_e,
+            }
+            for c in schedule_e.CATEGORIES
+        ]
+    }
+
+
+@app.get("/years/{year}/properties")
+def get_properties(year: int) -> dict:
+    return {"properties": expenses.list_properties(conn, year)}
+
+
+# ---- CSV import --------------------------------------------------------
+
+@app.post("/years/{year}/expenses/preview")
+async def preview_expenses(year: int, file: UploadFile = File(...)) -> dict:
+    try:
+        content = (await file.read()).decode("utf-8-sig", errors="replace")
+        return {"filename": file.filename, **expenses.preview_csv(content)}
+    except CSVImportError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/years/{year}/expenses/import")
+async def import_expenses(
+    year: int,
+    file: UploadFile = File(...),
+    property_id: int | None = Query(None),
+    expenses_are_positive: bool | None = Query(None),
+    include_income: bool = Query(False),
+) -> dict:
+    if not repo.get_profile(conn, year):
+        raise HTTPException(400, f"Set up a profile for {year} first.")
+    try:
+        content = (await file.read()).decode("utf-8-sig", errors="replace")
+        return expenses.import_csv(
+            conn, DATA_ROOT, year, property_id, content, file.filename,
+            expenses_are_positive=expenses_are_positive, include_income=include_income,
+        )
+    except CSVImportError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+class ManualTransaction(BaseModel):
+    transaction_date: str
+    amount: float
+    description: str
+    property_id: int | None = None
+    category: str | None = None
+    sub_label: str | None = None
+    notes: str | None = None
+
+
+@app.post("/years/{year}/transactions")
+def create_transaction(year: int, body: ManualTransaction) -> dict:
+    try:
+        txn_id = expenses.add_manual_transaction(
+            conn, year, body.property_id, body.transaction_date, body.amount,
+            body.description, body.category, body.sub_label, body.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return expenses.get_transaction(conn, txn_id)
+
+
+# ---- categorization and review ----------------------------------------
+
+@app.post("/years/{year}/expenses/categorize")
+def categorize(year: int, limit: int = 500) -> dict:
+    return expenses.categorize_pending(conn, year, limit)
+
+
+@app.get("/years/{year}/transactions")
+def get_transactions(
+    year: int,
+    property_id: int | None = None,
+    category: str | None = None,
+    needs_review: bool | None = None,
+    search: str | None = None,
+    limit: int = 500,
+    offset: int = 0,
+) -> dict:
+    return expenses.list_transactions(
+        conn, year, property_id, category, needs_review, search, limit, offset
+    )
+
+
+@app.get("/transactions/{txn_id}")
+def get_transaction(txn_id: int) -> dict:
+    txn = expenses.get_transaction(conn, txn_id)
+    if not txn:
+        raise HTTPException(404, "Transaction not found")
+    return txn
+
+
+class VerifyBody(BaseModel):
+    category: str
+    sub_label: str | None = None
+    notes: str | None = None
+    excluded: bool = False
+
+
+@app.put("/transactions/{txn_id}/verify")
+def verify_transaction(txn_id: int, body: VerifyBody) -> dict:
+    try:
+        return expenses.verify(conn, txn_id, body.category, body.sub_label, body.notes, body.excluded)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+class BulkVerifyBody(BaseModel):
+    ids: list[int]
+    category: str
+    sub_label: str | None = None
+
+
+@app.put("/transactions/verify-bulk")
+def verify_bulk(body: BulkVerifyBody) -> dict:
+    try:
+        return {"updated": expenses.verify_bulk(conn, body.ids, body.category, body.sub_label)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/transactions/{txn_id}/similar")
+def similar_transactions(txn_id: int, k: int = 5) -> dict:
+    txn = expenses.get_transaction(conn, txn_id)
+    if not txn:
+        raise HTTPException(404, "Transaction not found")
+    service = EmbeddingService(conn)
+    if not service.enabled():
+        return {"enabled": False, "neighbors": []}
+    suggestion = service.suggest_category(txn["description"], txn["amount"], k)
+    return {"enabled": True, "neighbors": suggestion["neighbors"] if suggestion else []}
+
+
+# ---- rules -------------------------------------------------------------
+
+@app.get("/years/{year}/rules")
+def get_rules(year: int) -> dict:
+    return {"rules": rules_engine.list_rules(conn, year)}
+
+
+class RuleBody(BaseModel):
+    match_value: str
+    category: str
+    match_type: str = "contains"
+    sub_label: str | None = None
+    property_id: int | None = None
+    priority: int = 100
+    apply_now: bool = True
+
+
+@app.post("/years/{year}/rules")
+def create_rule(year: int, body: RuleBody) -> dict:
+    try:
+        rule_id = rules_engine.create_rule(
+            conn, body.match_value, body.category, body.match_type,
+            body.sub_label, year, body.property_id, body.priority,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    applied = 0
+    if body.apply_now:
+        applied = expenses.categorize_pending(conn, year)["by_source"].get("rule", 0)
+    return {"rule_id": rule_id, "applied_to": applied}
+
+
+@app.delete("/rules/{rule_id}")
+def delete_rule(rule_id: int) -> dict:
+    rules_engine.delete_rule(conn, rule_id)
+    return {"deleted": rule_id}
+
+
+# ---- receipts ----------------------------------------------------------
+
+@app.post("/years/{year}/receipts")
+async def upload_receipt(
+    year: int, file: UploadFile = File(...), property_id: int | None = Query(None)
+) -> dict:
+    staging = Path(tempfile.gettempdir()) / f"receipt_{uuid.uuid4().hex}{Path(file.filename).suffix}"
+    with staging.open("wb") as out:
+        shutil.copyfileobj(file.file, out)
+    try:
+        return receipts_module.ingest(conn, DATA_ROOT, year, property_id, staging, file.filename)
+    except Exception as exc:
+        staging.unlink(missing_ok=True)
+        log.exception("receipt ingest failed")
+        raise HTTPException(500, f"Could not read {file.filename}: {exc}") from exc
+
+
+@app.get("/years/{year}/receipts")
+def get_receipts(year: int, unlinked_only: bool = False) -> dict:
+    return {"receipts": receipts_module.list_receipts(conn, year, unlinked_only)}
+
+
+@app.get("/receipts/{receipt_id}/matches")
+def receipt_matches(receipt_id: int) -> dict:
+    return {"matches": receipts_module.suggest_matches(conn, receipt_id)}
+
+
+class LinkBody(BaseModel):
+    transaction_id: int | None
+
+
+@app.put("/receipts/{receipt_id}/link")
+def link_receipt(receipt_id: int, body: LinkBody) -> dict:
+    try:
+        return receipts_module.link(conn, receipt_id, body.transaction_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/receipts/{receipt_id}/file")
+def receipt_file(receipt_id: int):
+    receipt = receipts_module.get(conn, receipt_id)
+    if not receipt:
+        raise HTTPException(404, "Receipt not found")
+    path = Path(receipt["file_path"])
+    if not path.exists():
+        raise HTTPException(404, f"File missing on disk: {path}")
+    return FileResponse(path, filename=receipt["original_filename"])
+
+
+@app.delete("/receipts/{receipt_id}")
+def delete_receipt(receipt_id: int) -> dict:
+    receipts_module.delete(conn, receipt_id)
+    return {"deleted": receipt_id}
+
+
+# ---- summary -----------------------------------------------------------
+
+@app.get("/years/{year}/schedule-e")
+def schedule_e_summary(year: int, property_id: int | None = None) -> dict:
+    return expenses.schedule_e_summary(conn, year, property_id)
+
+
+@app.get("/years/{year}/capital-improvements")
+def get_capital_improvements(year: int, property_id: int | None = None) -> dict:
+    return {"improvements": expenses.capital_improvements(conn, year, property_id)}
+
+
+# =======================================================================
+# Milestone 3 — crypto ledger and Form 8949
+# =======================================================================
+
+@app.get("/years/{year}/crypto/accounts")
+def crypto_accounts(year: int) -> dict:
+    return {"accounts": ledger.list_accounts(conn, year)}
+
+
+class AccountBody(BaseModel):
+    label: str
+    kind: str = "exchange"
+
+
+@app.post("/years/{year}/crypto/accounts")
+def create_crypto_account(year: int, body: AccountBody) -> dict:
+    accounts = ledger.ensure_accounts(conn, year, [body.label])
+    return {"accounts": accounts}
+
+
+@app.post("/years/{year}/crypto/preview")
+async def crypto_preview(year: int, file: UploadFile = File(...), fmt: str | None = Query(None)) -> dict:
+    try:
+        content = (await file.read()).decode("utf-8-sig", errors="replace")
+        return {"filename": file.filename, **ledger.preview(content, fmt)}
+    except CryptoParseError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/years/{year}/crypto/import")
+async def crypto_import(
+    year: int,
+    file: UploadFile = File(...),
+    account_id: int | None = Query(None),
+    fmt: str | None = Query(None),
+) -> dict:
+    if not repo.get_profile(conn, year):
+        raise HTTPException(400, f"Set up a profile for {year} first.")
+    try:
+        content = (await file.read()).decode("utf-8-sig", errors="replace")
+        return ledger.import_csv(conn, DATA_ROOT, year, account_id, content, file.filename, fmt)
+    except CryptoParseError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/years/{year}/crypto/transactions")
+def crypto_transactions(
+    year: int,
+    kind: str | None = None,
+    asset: str | None = None,
+    needs_review: bool | None = None,
+    needs_price: bool | None = None,
+    limit: int = 500,
+    offset: int = 0,
+) -> dict:
+    return ledger.list_transactions(
+        conn, year, kind, asset, needs_review, needs_price, limit, offset
+    )
+
+
+class CryptoUpdateBody(BaseModel):
+    kind: str | None = None
+    asset: str | None = None
+    quantity: float | None = None
+    usd_value: float | None = None
+    fee_usd: float | None = None
+    counter_asset: str | None = None
+    counter_quantity: float | None = None
+    income_kind: str | None = None
+    notes: str | None = None
+
+
+@app.put("/crypto/transactions/{txn_id}")
+def update_crypto_transaction(txn_id: int, body: CryptoUpdateBody) -> dict:
+    try:
+        return ledger.update_transaction(conn, txn_id, **body.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.put("/crypto/transactions/{txn_id}/verify")
+def verify_crypto_transaction(txn_id: int) -> dict:
+    txn = ledger.verify(conn, txn_id)
+    if not txn:
+        raise HTTPException(404, "Transaction not found")
+    return txn
+
+
+class CryptoBulkBody(BaseModel):
+    ids: list[int]
+
+
+@app.put("/crypto/transactions/verify-bulk")
+def verify_crypto_bulk(body: CryptoBulkBody) -> dict:
+    return {"updated": ledger.verify_bulk(conn, body.ids)}
+
+
+# ---- transfers ---------------------------------------------------------
+
+@app.post("/years/{year}/crypto/match-transfers")
+def rematch_transfers(year: int) -> dict:
+    return {"matched": ledger.match_transfers(conn, year)}
+
+
+@app.get("/years/{year}/crypto/unmatched-transfers")
+def get_unmatched_transfers(year: int) -> dict:
+    return {"transfers": ledger.unmatched_transfers(conn, year)}
+
+
+class LinkTransferBody(BaseModel):
+    out_id: int
+    in_id: int
+
+
+@app.post("/crypto/transfers/link")
+def link_transfer(body: LinkTransferBody) -> dict:
+    try:
+        return ledger.link_transfer(conn, body.out_id, body.in_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.delete("/crypto/transfers/{txn_id}/link")
+def unlink_transfer(txn_id: int) -> dict:
+    ledger.unlink_transfer(conn, txn_id)
+    return {"unlinked": txn_id}
+
+
+# ---- cost basis and output --------------------------------------------
+
+@app.post("/years/{year}/crypto/recompute")
+def recompute_basis(year: int, method: str = Query("fifo")) -> dict:
+    try:
+        return ledger.recompute(conn, year, method)
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/years/{year}/crypto/summary")
+def crypto_summary(year: int) -> dict:
+    from crypto.basis import holdings, summary as basis_summary
+
+    return {**basis_summary(conn, year), "holdings": holdings(conn, year)}
+
+
+@app.get("/years/{year}/crypto/disposals")
+def crypto_disposals(year: int, term: str | None = None) -> dict:
+    sql = "SELECT * FROM crypto_disposals WHERE tax_year = ?"
+    params: list = [year]
+    if term:
+        sql += " AND term = ?"
+        params.append(term)
+    sql += " ORDER BY disposed_at DESC, id DESC"
+    return {"disposals": [dict(r) for r in conn.execute(sql, params)]}
+
+
+@app.get("/crypto/disposals/{disposal_id}")
+def disposal_detail(disposal_id: int) -> dict:
+    from crypto.basis import disposal_detail as detail
+
+    result = detail(conn, disposal_id)
+    if not result:
+        raise HTTPException(404, "Disposal not found")
+    return result
+
+
+@app.get("/years/{year}/crypto/form-8949/preview")
+def preview_8949(year: int) -> dict:
+    return form8949.preview(conn, year)
+
+
+@app.post("/years/{year}/crypto/form-8949")
+def generate_8949(year: int) -> dict:
+    return form8949.generate(conn, DATA_ROOT, year)
+
+
+
+
+# =======================================================================
+# Milestone 4 — cross-checks, anomalies, and the Issues view
+# =======================================================================
+
+@app.post("/years/{year}/issues/evaluate")
+def evaluate_issues(year: int) -> dict:
+    return issues_engine.evaluate(conn, year)
+
+
+@app.get("/years/{year}/issues")
+def get_issues(
+    year: int,
+    status: str = "open",
+    severity: str | None = None,
+    category: str | None = None,
+) -> dict:
+    return {
+        "issues": issues_engine.list_issues(conn, year, status, severity, category),
+        "counts": issues_engine.counts(conn, year),
+    }
+
+
+@app.get("/years/{year}/readiness")
+def get_readiness(year: int) -> dict:
+    return issues_engine.readiness(conn, year)
+
+
+class DismissBody(BaseModel):
+    reason: str | None = None
+
+
+@app.put("/issues/{issue_id}/dismiss")
+def dismiss_issue(issue_id: int, body: DismissBody) -> dict:
+    try:
+        return issues_engine.dismiss(conn, issue_id, body.reason)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.put("/issues/{issue_id}/reopen")
+def reopen_issue(issue_id: int) -> dict:
+    try:
+        return issues_engine.reopen(conn, issue_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/entities/{entity_type}/{entity_id}/issues")
+def entity_issues(entity_type: str, entity_id: int) -> dict:
+    return {"issues": issues_engine.for_entity(conn, entity_type, entity_id)}
+
+
+@app.post("/years/{year}/snapshot")
+def take_snapshot(year: int) -> dict:
+    return issues_engine.snapshot_year(conn, year)
+
+
+@app.get("/snapshots")
+def get_snapshots() -> dict:
+    return {"snapshots": snapshots.list_snapshots(conn)}
+
+
+
+
+# =======================================================================
+# Milestone 5 — the return-ready package
+# =======================================================================
+
+@app.get("/years/{year}/package/preview")
+def preview_package(year: int) -> dict:
+    return output_package.preview(conn, year)
+
+
+@app.post("/years/{year}/package")
+def build_package(year: int, export_anyway: bool = Query(False)) -> dict:
+    try:
+        return output_package.generate(conn, DATA_ROOT, year, export_anyway)
+    except NotReadyError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except Exception as exc:
+        log.exception("package generation failed")
+        raise HTTPException(500, f"Could not build the package: {exc}") from exc
+
+
+@app.get("/years/{year}/packages")
+def get_packages(year: int) -> dict:
+    return {"packages": output_package.list_packages(conn, year)}
+
+
+@app.get("/packages/{package_id}/files/{filename}")
+def package_file(package_id: int, filename: str):
+    row = conn.execute(
+        "SELECT directory FROM output_packages WHERE id = ?", (package_id,)
+    ).fetchone()
+    if not row:
+        raise HTTPException(404, "Package not found")
+
+    directory = Path(row["directory"]).resolve()
+    path = (directory / filename).resolve()
+    # Never serve outside the package directory, whatever the filename says.
+    if not str(path).startswith(str(directory)) or not path.exists():
+        raise HTTPException(404, "File not found")
+    return FileResponse(path, filename=path.name)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=int(os.environ.get("TAXHUB_PORT", 8756)))
+    parser.add_argument("--data-root", default=os.environ.get("TAXHUB_DATA_ROOT", str(DATA_ROOT)))
+    args = parser.parse_args()
+
+    startup(Path(args.data_root).expanduser())
+    log.info("data root: %s", DATA_ROOT)
+
+    import uvicorn
+
+    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

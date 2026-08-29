@@ -1,0 +1,9 @@
+Timestamp,Transaction Type,Asset,Quantity Transacted,Spot Price Currency,Subtotal,Total (inclusive of fees and/or spread),Fees and/or Spread,Notes
+2024-03-15T14:22:11Z,Buy,BTC,0.5,USD,20000.00,20100.00,100.00,Bought 0.5 BTC
+2024-07-02T11:05:00Z,Buy,ETH,8.0,USD,24000.00,24120.00,120.00,Bought 8.00 ETH
+2025-02-10T09:00:00Z,Buy,BTC,0.5,USD,45000.00,45150.00,150.00,Bought 0.5 BTC
+2025-05-01T12:00:00Z,Staking Income,ETH,1.2,USD,3600.00,3600.00,0.00,Staking reward
+2025-06-01T10:00:00Z,Send,ETH,5.0,USD,15000.00,15000.00,0.00,Sent 5.00 ETH to wallet
+2025-08-20T16:45:00Z,Sell,BTC,0.75,USD,60000.00,59900.00,100.00,Sold 0.75 BTC
+2025-09-14T08:30:00Z,Convert,ETH,2.0,USD,6400.00,6400.00,0.00,Converted 2.0 ETH to 42.5 SOL
+2025-11-03T19:10:00Z,Learning Reward,USDC,25.0,USD,25.00,25.00,0.00,Coinbase Earn

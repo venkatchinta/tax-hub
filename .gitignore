@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+renderer/node_modules/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Build output
+renderer/dist/
+dist/
+build/
+
+# ---- Never commit tax data ----
+# The app writes everything to ~/Documents/TaxHub, outside this repo, but guard anyway.
+app.db
+app.db-wal
+app.db-shm
+*.sqlite
+*.sqlite3
+years/
+TaxHub/
+app.log
+*.log
+
+# Real tax documents. Only synthetic fixtures belong in fixtures/.
+*.pdf
+!fixtures/synthetic/*.pdf
+fixtures/real/
+
+# Environment and editors
+.env
+.env.*
+.DS_Store
+.vscode/
+.idea/

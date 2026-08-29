@@ -1,0 +1,256 @@
+// All requests go to the local Python sidecar. Nothing leaves this machine.
+
+let cachedBase = null;
+
+async function baseUrl() {
+  if (cachedBase) return cachedBase;
+  const port = window.taxhub ? await window.taxhub.getPort() : 8756;
+  cachedBase = `http://127.0.0.1:${port}`;
+  return cachedBase;
+}
+
+async function request(path, options = {}) {
+  const base = await baseUrl();
+  const res = await fetch(`${base}${path}`, {
+    headers: options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' },
+    ...options,
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      detail = (await res.json()).detail || detail;
+    } catch (_) { /* non-JSON error body */ }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+export const api = {
+  health: () => request('/health'),
+  years: () => request('/years'),
+
+  getProfile: (year) => request(`/years/${year}/profile`),
+  saveProfile: (year, profile) =>
+    request(`/years/${year}/profile`, { method: 'PUT', body: JSON.stringify({ profile }) }),
+
+  dashboard: (year) => request(`/years/${year}/dashboard`),
+  checklist: (year) => request(`/years/${year}/checklist`),
+
+  documents: (year) => request(`/years/${year}/documents`),
+  document: (id) => request(`/documents/${id}`),
+  searchDocuments: (year, q) =>
+    request(`/years/${year}/documents/search?q=${encodeURIComponent(q)}`),
+
+  async uploadDocument(year, file) {
+    const base = await baseUrl();
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch(`${base}/years/${year}/documents`, { method: 'POST', body: form });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        detail = (await res.json()).detail || detail;
+      } catch (_) { /* non-JSON error body */ }
+      throw new Error(detail);
+    }
+    return res.json();
+  },
+
+  saveFields: (id, payload) =>
+    request(`/documents/${id}/fields`, { method: 'PUT', body: JSON.stringify(payload) }),
+  reextract: (id) => request(`/documents/${id}/reextract`, { method: 'POST' }),
+  deleteDocument: (id) => request(`/documents/${id}`, { method: 'DELETE' }),
+  reindex: (year) => request(`/embeddings/reindex${year ? `?year=${year}` : ''}`, { method: 'POST' }),
+
+  // ---- Milestone 2: rental expenses ----
+
+  categories: () => request('/categories'),
+  properties: (year) => request(`/years/${year}/properties`),
+
+  async previewExpenseCsv(year, file) {
+    const base = await baseUrl();
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch(`${base}/years/${year}/expenses/preview`, { method: 'POST', body: form });
+    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+    return res.json();
+  },
+
+  async importExpenseCsv(year, file, { propertyId, expensesArePositive } = {}) {
+    const base = await baseUrl();
+    const form = new FormData();
+    form.append('file', file);
+    const params = new URLSearchParams();
+    if (propertyId != null) params.set('property_id', propertyId);
+    if (expensesArePositive != null) params.set('expenses_are_positive', expensesArePositive);
+    const res = await fetch(`${base}/years/${year}/expenses/import?${params}`, {
+      method: 'POST',
+      body: form,
+    });
+    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+    return res.json();
+  },
+
+  categorize: (year) => request(`/years/${year}/expenses/categorize`, { method: 'POST' }),
+
+  transactions: (year, filters = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== '') params.set(k, v);
+    });
+    return request(`/years/${year}/transactions?${params}`);
+  },
+
+  addTransaction: (year, body) =>
+    request(`/years/${year}/transactions`, { method: 'POST', body: JSON.stringify(body) }),
+
+  verifyTransaction: (id, body) =>
+    request(`/transactions/${id}/verify`, { method: 'PUT', body: JSON.stringify(body) }),
+
+  verifyBulk: (ids, category, subLabel) =>
+    request('/transactions/verify-bulk', {
+      method: 'PUT',
+      body: JSON.stringify({ ids, category, sub_label: subLabel ?? null }),
+    }),
+
+  similarTransactions: (id) => request(`/transactions/${id}/similar`),
+
+  rules: (year) => request(`/years/${year}/rules`),
+  createRule: (year, body) =>
+    request(`/years/${year}/rules`, { method: 'POST', body: JSON.stringify(body) }),
+  deleteRule: (id) => request(`/rules/${id}`, { method: 'DELETE' }),
+
+  async uploadReceipt(year, file, propertyId) {
+    const base = await baseUrl();
+    const form = new FormData();
+    form.append('file', file);
+    const params = new URLSearchParams();
+    if (propertyId != null) params.set('property_id', propertyId);
+    const res = await fetch(`${base}/years/${year}/receipts?${params}`, { method: 'POST', body: form });
+    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+    return res.json();
+  },
+
+  receipts: (year, unlinkedOnly = false) =>
+    request(`/years/${year}/receipts?unlinked_only=${unlinkedOnly}`),
+  receiptMatches: (id) => request(`/receipts/${id}/matches`),
+  linkReceipt: (id, transactionId) =>
+    request(`/receipts/${id}/link`, {
+      method: 'PUT',
+      body: JSON.stringify({ transaction_id: transactionId }),
+    }),
+  deleteReceipt: (id) => request(`/receipts/${id}`, { method: 'DELETE' }),
+
+  scheduleE: (year, propertyId) =>
+    request(`/years/${year}/schedule-e${propertyId != null ? `?property_id=${propertyId}` : ''}`),
+  capitalImprovements: (year, propertyId) =>
+    request(`/years/${year}/capital-improvements${propertyId != null ? `?property_id=${propertyId}` : ''}`),
+
+  async receiptUrl(id) {
+    const base = await baseUrl();
+    return `${base}/receipts/${id}/file`;
+  },
+
+  // ---- Milestone 3: crypto ----
+
+  cryptoAccounts: (year) => request(`/years/${year}/crypto/accounts`),
+  createCryptoAccount: (year, label) =>
+    request(`/years/${year}/crypto/accounts`, {
+      method: 'POST',
+      body: JSON.stringify({ label }),
+    }),
+
+  async cryptoPreview(year, file) {
+    const base = await baseUrl();
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch(`${base}/years/${year}/crypto/preview`, { method: 'POST', body: form });
+    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+    return res.json();
+  },
+
+  async cryptoImport(year, file, accountId, fmt) {
+    const base = await baseUrl();
+    const form = new FormData();
+    form.append('file', file);
+    const params = new URLSearchParams();
+    if (accountId != null) params.set('account_id', accountId);
+    if (fmt) params.set('fmt', fmt);
+    const res = await fetch(`${base}/years/${year}/crypto/import?${params}`, {
+      method: 'POST',
+      body: form,
+    });
+    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+    return res.json();
+  },
+
+  cryptoTransactions: (year, filters = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== '') params.set(k, v);
+    });
+    return request(`/years/${year}/crypto/transactions?${params}`);
+  },
+
+  updateCryptoTransaction: (id, body) =>
+    request(`/crypto/transactions/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  verifyCryptoTransaction: (id) =>
+    request(`/crypto/transactions/${id}/verify`, { method: 'PUT' }),
+  verifyCryptoBulk: (ids) =>
+    request('/crypto/transactions/verify-bulk', { method: 'PUT', body: JSON.stringify({ ids }) }),
+
+  unmatchedTransfers: (year) => request(`/years/${year}/crypto/unmatched-transfers`),
+  matchTransfers: (year) => request(`/years/${year}/crypto/match-transfers`, { method: 'POST' }),
+  linkTransfer: (outId, inId) =>
+    request('/crypto/transfers/link', {
+      method: 'POST',
+      body: JSON.stringify({ out_id: outId, in_id: inId }),
+    }),
+
+  cryptoRecompute: (year, method = 'fifo') =>
+    request(`/years/${year}/crypto/recompute?method=${method}`, { method: 'POST' }),
+  cryptoSummary: (year) => request(`/years/${year}/crypto/summary`),
+  cryptoDisposals: (year, term) =>
+    request(`/years/${year}/crypto/disposals${term ? `?term=${term}` : ''}`),
+  disposalDetail: (id) => request(`/crypto/disposals/${id}`),
+
+  previewForm8949: (year) => request(`/years/${year}/crypto/form-8949/preview`),
+  generateForm8949: (year) =>
+    request(`/years/${year}/crypto/form-8949`, { method: 'POST' }),
+
+  // ---- Milestone 4: issues and readiness ----
+
+  evaluateIssues: (year) => request(`/years/${year}/issues/evaluate`, { method: 'POST' }),
+
+  issues: (year, filters = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== '') params.set(k, v);
+    });
+    return request(`/years/${year}/issues?${params}`);
+  },
+
+  readiness: (year) => request(`/years/${year}/readiness`),
+  dismissIssue: (id, reason) =>
+    request(`/issues/${id}/dismiss`, { method: 'PUT', body: JSON.stringify({ reason }) }),
+  reopenIssue: (id) => request(`/issues/${id}/reopen`, { method: 'PUT' }),
+  entityIssues: (type, id) => request(`/entities/${type}/${id}/issues`),
+  takeSnapshot: (year) => request(`/years/${year}/snapshot`, { method: 'POST' }),
+
+  // ---- Milestone 5: the return package ----
+
+  packagePreview: (year) => request(`/years/${year}/package/preview`),
+  buildPackage: (year, exportAnyway = false) =>
+    request(`/years/${year}/package?export_anyway=${exportAnyway}`, { method: 'POST' }),
+  packages: (year) => request(`/years/${year}/packages`),
+
+  async packageFileUrl(packageId, filename) {
+    const base = await baseUrl();
+    return `${base}/packages/${packageId}/files/${encodeURIComponent(filename)}`;
+  },
+
+  async fileUrl(id) {
+    const base = await baseUrl();
+    return `${base}/documents/${id}/file`;
+  },
+};

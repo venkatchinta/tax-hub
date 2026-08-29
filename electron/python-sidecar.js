@@ -1,0 +1,74 @@
+const { spawn } = require('child_process');
+const path = require('path');
+const net = require('net');
+const { app } = require('electron');
+
+let child = null;
+let port = 8756;
+
+function findFreePort(start) {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.listen(start, '127.0.0.1', () => {
+      const found = server.address().port;
+      server.close(() => resolve(found));
+    });
+    server.on('error', () => resolve(findFreePort(start + 1)));
+  });
+}
+
+function waitForHealth(p, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve, reject) => {
+    const tick = async () => {
+      try {
+        const res = await fetch(`http://127.0.0.1:${p}/health`);
+        if (res.ok) return resolve();
+      } catch (_) { /* not up yet */ }
+      if (Date.now() > deadline) return reject(new Error('Backend did not respond within 30s.'));
+      setTimeout(tick, 400);
+    };
+    tick();
+  });
+}
+
+function pythonCommand() {
+  if (process.env.TAXHUB_PYTHON) return process.env.TAXHUB_PYTHON;
+  return process.platform === 'win32' ? 'python' : 'python3';
+}
+
+async function startSidecar({ isDev }) {
+  port = await findFreePort(8756);
+
+  const scriptDir = isDev
+    ? path.join(__dirname, '..', 'python')
+    : path.join(process.resourcesPath, 'python');
+
+  const dataRoot = path.join(app.getPath('documents'), 'TaxHub');
+
+  child = spawn(pythonCommand(), ['server.py', '--port', String(port), '--data-root', dataRoot], {
+    cwd: scriptDir,
+    env: { ...process.env, PYTHONUNBUFFERED: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  child.stdout.on('data', (d) => process.stdout.write(`[sidecar] ${d}`));
+  child.stderr.on('data', (d) => process.stderr.write(`[sidecar] ${d}`));
+  child.on('exit', (code) => {
+    if (code !== 0 && code !== null) console.error(`[sidecar] exited with code ${code}`);
+    child = null;
+  });
+
+  await waitForHealth(port);
+  return port;
+}
+
+function stopSidecar() {
+  if (!child) return;
+  child.kill();
+  child = null;
+}
+
+const sidecarPort = () => port;
+
+module.exports = { startSidecar, stopSidecar, sidecarPort };

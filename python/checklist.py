@@ -1,0 +1,68 @@
+"""Turn a tax profile into the list of documents to expect this year."""
+from __future__ import annotations
+
+from models.profile import TaxProfile
+
+
+def build(profile: TaxProfile) -> list[dict]:
+    items: list[dict] = []
+
+    def add(category: str, doc_type: str, label: str, source: str | None = None) -> None:
+        items.append(
+            {"category": category, "doc_type": doc_type, "label": label, "expected_source": source}
+        )
+
+    for employer in profile.employers:
+        if employer.expects_w2:
+            add("income", "W-2", f"W-2 from {employer.name}", employer.name)
+
+    for account in profile.brokerages:
+        if account.expects_1099_b:
+            add("income", "1099-B", f"1099-B from {account.institution}", account.institution)
+        if account.expects_1099_div:
+            add("income", "1099-DIV", f"1099-DIV from {account.institution}", account.institution)
+        if account.expects_1099_int:
+            add("income", "1099-INT", f"1099-INT from {account.institution}", account.institution)
+
+    if profile.has_k1:
+        add("income", "K-1", "Schedule K-1")
+
+    if profile.primary_home:
+        home = profile.primary_home
+        if home.has_mortgage:
+            servicer = home.mortgage_servicer or "mortgage servicer"
+            add("primary_home", "1098", f"1098 mortgage interest from {servicer}", home.mortgage_servicer)
+        add("primary_home", "property_tax_statement", "Property tax statement (primary home)")
+
+    for rental in profile.rentals:
+        if rental.has_mortgage:
+            servicer = rental.mortgage_servicer or "mortgage servicer"
+            add("rental", "1098", f"1098 mortgage interest — {rental.label} ({servicer})", rental.mortgage_servicer)
+        add("rental", "property_tax_statement", f"Property tax statement — {rental.label}", rental.label)
+        add("rental", "insurance_statement", f"Insurance statement — {rental.label}", rental.label)
+        if rental.has_hoa:
+            add("rental", "hoa_statement", f"HOA statement — {rental.label}", rental.label)
+
+    if profile.has_hsa:
+        custodian = profile.hsa_custodian
+        add("hsa", "5498-SA", f"5498-SA HSA contributions{f' from {custodian}' if custodian else ''}", custodian)
+        add("hsa", "1099-SA", f"1099-SA HSA distributions{f' from {custodian}' if custodian else ''}", custodian)
+
+    if profile.has_student_loans:
+        add("other", "1098-E", "1098-E student loan interest")
+
+    if profile.has_marketplace_insurance:
+        add("other", "1095-A", "1095-A marketplace health coverage")
+
+    for exchange in profile.crypto_exchanges:
+        add("other", "unknown", f"Transaction CSV export — {exchange}", exchange)
+
+    return items
+
+
+def summary(profile: TaxProfile) -> dict:
+    items = build(profile)
+    by_category: dict[str, int] = {}
+    for item in items:
+        by_category[item["category"]] = by_category.get(item["category"], 0) + 1
+    return {"total": len(items), "by_category": by_category}

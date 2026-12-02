@@ -1,0 +1,44 @@
+name: Privacy Guardrail
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  privacy-check:
+    name: Block Sensitive Tax Data & PII
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Scan full tracked repository tree
+        run: python scripts/privacy_check.py --mode repo
+
+      - name: Scan pull request diff and commit messages
+        if: github.event_name == 'pull_request'
+        run: >-
+          python scripts/privacy_check.py
+          --mode diff
+          --base "${{ github.event.pull_request.base.sha }}"
+          --head "${{ github.event.pull_request.head.sha }}"
+
+      - name: Scan push commit range
+        if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
+        run: >-
+          python scripts/privacy_check.py
+          --mode diff
+          --base "${{ github.event.before }}"
+          --head "${{ github.sha }}"

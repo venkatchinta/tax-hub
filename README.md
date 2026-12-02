@@ -107,6 +107,19 @@ npm run dev                     # Vite + Electron with hot reload
 The Electron main process starts the Python sidecar automatically on a free port
 beginning at 8756 and waits for `/health` before opening a window.
 
+Optional environment variables: `TAXHUB_PYTHON` (override Python executable),
+`TAXHUB_PORT` (default `8756`), and `TAXHUB_DATA_ROOT` (default `~/Documents/TaxHub`).
+
+### Enable local privacy Git hooks
+
+```bash
+git config core.hooksPath .githooks
+```
+
+This runs `scripts/privacy_check.py` automatically on every `git commit` and
+`git push` so real tax documents, financial CSVs, SSNs/EINs, or secrets cannot
+leave your machine.
+
 ### Running the backend on its own
 
 ```bash
@@ -128,23 +141,26 @@ The expense review queue is built for speed:
 ### Tests
 
 ```bash
-npm run test:python             # 166 tests, no Ollama required
+npm run test:python             # 171 tests, no Ollama required
+python scripts/privacy_check.py --mode repo
 ```
 
 The suite stubs the model layer, so hashing, validation, file placement,
-checklist linking, and embedding degradation are all exercised offline.
+checklist linking, embedding degradation, and the privacy scanner are all
+exercised offline.
 
 ### Test fixtures
 
 ```bash
-pip install reportlab
 python scripts/make_fixtures.py
 ```
 
 Writes synthetic W-2, 1098, 1099-B, 1099-DIV, and 5498-SA PDFs to
-`fixtures/synthetic/`, including one deliberately inconsistent W-2 that the
-validators should flag. Every figure is invented — this is the only PDF path
-`.gitignore` allows through.
+`fixtures/synthetic/` (uses `reportlab`, already included in
+`python/requirements.txt`), including one deliberately inconsistent W-2 that
+the validators should flag. Every figure is invented — `fixtures/synthetic/` is
+the only path where `.gitignore` and the privacy guardrail allow `.pdf` and
+`.csv` files through.
 
 `fixtures/synthetic/` also holds two expense CSVs — a Chase-style card export
 with signed amounts and a bank export with separate debit and credit columns —
@@ -172,7 +188,7 @@ Electron main  ──spawns──▶  Python sidecar (FastAPI, 127.0.0.1)
 | Path | What lives there |
 |---|---|
 | `electron/` | Main process, preload bridge, sidecar lifecycle |
-| `renderer/` | React UI — Setup, Dashboard, DocumentReview |
+| `renderer/` | React UI — Setup, Dashboard, DocumentReview, RentalExpenses, ScheduleESummary, Crypto, Issues, Package |
 | `python/server.py` | FastAPI routes |
 | `python/pipeline.py` | Document ingestion: hash → read → classify → extract → validate → file → embed |
 | `python/extractors/` | PDF text, vision fallback, Ollama extraction, validators |
@@ -194,6 +210,9 @@ Electron main  ──spawns──▶  Python sidecar (FastAPI, 127.0.0.1)
 | `python/output/package.py` | Package assembly, CSVs, source bundle, manifest |
 | `python/models/` | Pydantic schema per form type; Schedule E category definitions |
 | `python/db/` | Numbered migrations, repository |
+| `scripts/` | Synthetic fixture generator (`make_fixtures.py`) and privacy scanner (`privacy_check.py`) |
+| `.githooks/` | Local `pre-commit` and `pre-push` privacy guardrails |
+| `.github/workflows/` | GitHub Actions PR privacy guardrail and CI test/build workflows |
 
 ### Where your data lives
 
@@ -215,7 +234,7 @@ here under canonical names, never copied into an opaque app directory.
 1. **Hash** — SHA256; an identical file is never ingested twice.
 2. **Read** — `pdfplumber` for the text layer. Under 50 characters means it's a
    scan, so pages render at 200dpi and go to the vision model instead.
-3. **Classify** — Llama 3.2 picks one of 16 known form types, or `unknown`.
+3. **Classify** — Llama 3.2 picks one of 15 known form types, or `unknown`.
 4. **Route** — the form type selects a Pydantic schema.
 5. **Extract** — Qwen2.5 fills that schema in JSON mode, with one stricter retry.
 6. **Validate** — deterministic checks only: Box 4 against 6.2% of Box 3,
@@ -373,15 +392,20 @@ why the summary and your bank statements can differ and still both be right.
 | Method | Path | |
 |---|---|---|
 | GET | `/health` | Ollama reachability, missing models, embedding status, schema version |
+| GET | `/years` | Configured tax years and default active year |
 | GET/PUT | `/years/{year}/profile` | Tax profile; saving regenerates the checklist |
-| GET | `/years/{year}/dashboard` | Checklist by category, readiness, documents needing review |
+| GET | `/years/{year}/checklist` | Checklist items and readiness metrics |
+| GET | `/years/{year}/dashboard` | Checklist by category, readiness, documents needing review, issue counts |
+| GET | `/years/{year}/documents` | List ingested documents for a year |
 | POST | `/years/{year}/documents` | Upload and run the pipeline |
 | GET | `/years/{year}/documents/search?q=` | Semantic search, falling back to text match |
 | GET | `/documents/{id}` | Document with extracted fields |
+| GET | `/documents/{id}/file` | Download/view the original filed document |
 | PUT | `/documents/{id}/fields` | Save your corrections and mark verified |
 | POST | `/documents/{id}/reextract` | Re-run extraction, e.g. after a model upgrade |
 | DELETE | `/documents/{id}` | Move to trash and unlink from the checklist |
 | POST | `/embeddings/reindex` | Rebuild vectors for a year or everything |
+| GET | `/embeddings/reindex/{job_id}` | Poll status of a reindex job |
 
 ### Rental expenses
 
@@ -394,13 +418,17 @@ why the summary and your bank statements can differ and still both be right.
 | POST | `/years/{year}/expenses/categorize` | Run the three-tier categorization |
 | GET | `/years/{year}/transactions` | Filter by property, category, review state, or text |
 | POST | `/years/{year}/transactions` | Add a manual transaction (cash, mileage) |
+| GET | `/transactions/{id}` | Fetch a single expense transaction |
 | PUT | `/transactions/{id}/verify` | Confirm a category; may return a rule suggestion |
 | PUT | `/transactions/verify-bulk` | Confirm many at once |
 | GET | `/transactions/{id}/similar` | Neighbours behind a similarity suggestion |
 | GET/POST | `/years/{year}/rules` | List or create standing rules |
-| POST | `/years/{year}/receipts` | Upload and read a receipt |
+| DELETE | `/rules/{id}` | Delete a standing rule |
+| GET/POST | `/years/{year}/receipts` | List receipts or upload and read a receipt |
 | GET | `/receipts/{id}/matches` | Transactions matching on amount and date |
 | PUT | `/receipts/{id}/link` | Attach a receipt to a transaction |
+| GET | `/receipts/{id}/file` | Download/view a stored receipt file |
+| DELETE | `/receipts/{id}` | Delete a receipt |
 | GET | `/years/{year}/schedule-e` | Per-line totals and completeness |
 | GET | `/years/{year}/capital-improvements` | The depreciation-schedule log |
 
@@ -413,13 +441,18 @@ why the summary and your bank statements can differ and still both be right.
 | POST | `/years/{year}/crypto/import` | Import, dedupe, and auto-match transfers |
 | GET | `/years/{year}/crypto/transactions` | Filter by kind, asset, review state, missing price |
 | PUT | `/crypto/transactions/{id}` | Reclassify or supply a missing USD value |
+| PUT | `/crypto/transactions/{id}/verify` | Mark a crypto transaction verified |
+| PUT | `/crypto/transactions/verify-bulk` | Verify multiple crypto transactions at once |
+| POST | `/years/{year}/crypto/match-transfers` | Re-run automatic transfer pairing |
 | GET | `/years/{year}/crypto/unmatched-transfers` | Transfers with no counterpart |
 | POST | `/crypto/transfers/link` | Pair two transfers by hand |
+| DELETE | `/crypto/transfers/{id}/link` | Unlink a paired transfer |
 | POST | `/years/{year}/crypto/recompute?method=` | Rebuild all lots and disposals |
 | GET | `/years/{year}/crypto/summary` | Short/long term totals, income, holdings |
 | GET | `/years/{year}/crypto/disposals` | Every taxable disposition |
 | GET | `/crypto/disposals/{id}` | Which lots a disposal consumed |
-| GET/POST | `/years/{year}/crypto/form-8949` | Preview or write the export CSVs |
+| GET | `/years/{year}/crypto/form-8949/preview` | Preview Form 8949 & Schedule 1 rows without writing files |
+| POST | `/years/{year}/crypto/form-8949` | Write Form 8949 & Schedule 1 export CSVs |
 
 ### Cross-checks
 
@@ -432,6 +465,7 @@ why the summary and your bank statements can differ and still both be right.
 | PUT | `/issues/{id}/reopen` | Bring a dismissed issue back |
 | GET | `/entities/{type}/{id}/issues` | Issues attached to one document or transaction |
 | POST | `/years/{year}/snapshot` | Freeze the year for next year's comparisons |
+| GET | `/snapshots` | List frozen year snapshots |
 
 ### The package
 
@@ -451,7 +485,7 @@ why the summary and your bank statements can differ and still both be right.
 | 1 | Profile, checklist, ingest, extraction, verification, dashboard | **Built** |
 | 2 | Rental expense CSVs, Schedule E categorization, receipts, rules engine | **Built** |
 | 3 | Crypto CSVs, transfer matching, FIFO cost basis, Form 8949 | **Built** |
-| 4 | Year-over-year deltas, missing-document detection, Issues view | Specced |
+| 4 | Year-over-year deltas, missing-document detection, Issues view | **Built** |
 | 5 | Tax Prep Summary PDF, transcription checklist, source bundle | **Built** |
 
 Each milestone bumps `schema_version` by one and ships an idempotent migration in
@@ -462,9 +496,23 @@ has a test asserting that data from the prior version survives it.
 
 ## A note on privacy
 
-The repo contains no tax data and is safe to push to a private remote. `.gitignore`
-blocks `app.db`, `years/`, logs, and every `.pdf` except `fixtures/synthetic/`.
-Keep real documents in `~/Documents/TaxHub`, which lives outside the repo entirely.
+The repo contains only application code, tests, CI workflows, and invented
+synthetic fixtures (`fixtures/synthetic/`). Keep all real tax documents and
+local databases outside the repo (default `~/Documents/TaxHub`).
 
-Claude Code was used to build this. That is a build-time tool — at runtime the
-app makes no outbound network calls beyond `127.0.0.1`.
+Three automated layers guard against accidental data leaks:
+
+1. **`.gitignore`** blocks databases (`*.db`, `*.sqlite*`), `years/`,
+   `local-data/`, `private/`, `.env*`, tax software files (`*.tax*`), images,
+   spreadsheets, and every `.pdf` / `.csv` outside `fixtures/synthetic/`.
+2. **Local Git hooks (`.githooks/pre-commit` & `.githooks/pre-push`)** run
+   `scripts/privacy_check.py` before commits and pushes to block forbidden file
+   types, SSNs, unapproved EINs, IRS IP PINs, bank routing/account numbers, and
+   secrets. You can optionally place personal blocklist terms in the untracked
+   local file `.git/local-privacy-blocklist.txt` (never committed) for an extra
+   local check.
+3. **GitHub Actions PR Guardrail (`.github/workflows/privacy-guard.yml`)** runs
+   the same scanner across the full tracked tree, pull request diffs, and commit
+   messages on every pull request and push to `main`.
+
+At runtime the app makes no outbound network calls beyond `127.0.0.1`.

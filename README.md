@@ -141,7 +141,7 @@ The expense review queue is built for speed:
 ### Tests
 
 ```bash
-npm run test:python             # 171 tests, no Ollama required
+npm run test:python             # 177 tests, no Ollama required
 python scripts/privacy_check.py --mode repo
 ```
 
@@ -232,9 +232,13 @@ here under canonical names, never copied into an opaque app directory.
 ## The extraction pipeline
 
 1. **Hash** — SHA256; an identical file is never ingested twice.
-2. **Read** — `pdfplumber` for the text layer. Under 50 characters means it's a
-   scan, so pages render at 200dpi and go to the vision model instead.
-3. **Classify** — Llama 3.2 picks one of 15 known form types, or `unknown`.
+2. **Read** — `pdfplumber` for the text layer (with optional in-memory unlock for
+   password-protected PDFs — passwords are never logged or persisted). Under 50
+   characters means it's a scan, so pages render at 200dpi and go to the vision
+   model instead.
+3. **Classify** — Llama 3.2 picks one of 19 known form types (including `1099-R`,
+   `1099-DA`, `charitable_receipt`, `vehicle_purchase`, expanded `W-2` Box 12,
+   and expanded `K-1`), or `unknown`.
 4. **Route** — the form type selects a Pydantic schema.
 5. **Extract** — Qwen2.5 fills that schema in JSON mode, with one stricter retry.
 6. **Validate** — deterministic checks only: Box 4 against 6.2% of Box 3,
@@ -392,6 +396,7 @@ why the summary and your bank statements can differ and still both be right.
 | Method | Path | |
 |---|---|---|
 | GET | `/health` | Ollama reachability, missing models, embedding status, schema version |
+| GET | `/doc-types` | Supported document types |
 | GET | `/years` | Configured tax years and default active year |
 | GET/PUT | `/years/{year}/profile` | Tax profile; saving regenerates the checklist |
 | GET | `/years/{year}/checklist` | Checklist items and readiness metrics |

@@ -24,6 +24,7 @@ class BrokerageAccount(BaseModel):
     expects_1099_b: bool = True
     expects_1099_div: bool = True
     expects_1099_int: bool = False
+    expects_1099_da: bool = False
 
 
 class RentalProperty(BaseModel):
@@ -53,5 +54,8 @@ class TaxProfile(BaseModel):
     has_student_loans: bool = False
     has_marketplace_insurance: bool = False
     has_k1: bool = False
+    has_retirement_distributions: bool = False
+    has_charitable_donations: bool = False
+    purchased_vehicle: bool = False
     made_estimated_payments: bool = False
     notes: str | None = None

@@ -17,9 +17,15 @@ from pathlib import Path
 from db import repository as repo
 from embeddings.service import EmbeddingService
 from extractors.ollama_extractor import OllamaExtractor
+from extractors.pdf_text import EncryptedPDFError
 from extractors import validators
 
 log = logging.getLogger(__name__)
+
+PASSWORD_REQUIRED_NOTE = (
+    "This PDF is password-protected. Open it in Document Review and enter its password "
+    "to unlock and read it (the password is used once in memory and never saved)."
+)
 
 CATEGORY_FOLDER = {
     "income": "01_Income",
@@ -58,7 +64,21 @@ def _destination(data_root: Path, year: int, doc_type: str, source: str | None, 
     return candidate
 
 
-def ingest(conn, data_root: Path, year: int, staged_file: Path, original_filename: str) -> dict:
+def _read_text(extractor: OllamaExtractor, path: Path, password: str | None) -> tuple[str, bool]:
+    # Only pass password when provided so 2-arg test stubs keep working unchanged.
+    if password is not None:
+        return extractor.read_text(path, password=password)
+    return extractor.read_text(path)
+
+
+def ingest(
+    conn,
+    data_root: Path,
+    year: int,
+    staged_file: Path,
+    original_filename: str,
+    password: str | None = None,
+) -> dict:
     """Ingest one document. Returns the full document record."""
     digest = file_hash(staged_file)
 
@@ -71,19 +91,33 @@ def ingest(conn, data_root: Path, year: int, staged_file: Path, original_filenam
     extractor = OllamaExtractor()
 
     # Steps 2-3: text (with vision fallback) and classification
-    text, used_vision = extractor.read_text(staged_file)
+    password_required = False
+    try:
+        text, used_vision = _read_text(extractor, staged_file, password)
+    except EncryptedPDFError as exc:
+        if password is not None and exc.wrong_password:
+            staged_file.unlink(missing_ok=True)
+            raise
+        text, used_vision = "", False
+        password_required = True
+
     doc_type, classify_confidence = extractor.classify(text) if text else ("unknown", 0.0)
 
     # Steps 4-5: schema routing and structured extraction
     result = extractor.extract(text, doc_type) if text else None
 
-    fields = result.fields if result else {}
+    if password_required:
+        fields = {"_password_required": True}
+    else:
+        fields = result.fields if result else {}
     source = fields.get("payer_name")
-    status = "error" if (result and result.error) or not text else "extracted"
+    status = "error" if password_required or (result and result.error) or not text else "extracted"
 
     # Step 6: deterministic validation
     notes: list[str] = []
-    if not text:
+    if password_required:
+        notes.append(PASSWORD_REQUIRED_NOTE)
+    elif not text:
         notes.append("No text could be read from this file. Try a clearer scan.")
     if used_vision:
         notes.append("Read with the vision model — check every figure against the original.")
@@ -115,11 +149,12 @@ def ingest(conn, data_root: Path, year: int, staged_file: Path, original_filenam
     )
 
     # Step 8: link to the expected checklist row
-    repo.match_checklist_item(conn, year, doc_id, doc_type, source)
+    if not password_required:
+        repo.match_checklist_item(conn, year, doc_id, doc_type, source)
 
     # Step 9.5: embed, then look for a near-duplicate the hash check would miss
     embeddings = EmbeddingService(conn)
-    if embeddings.enabled():
+    if embeddings.enabled() and not password_required:
         try:
             embeddings.upsert_document(
                 doc_id, embeddings.document_text(doc_type, source, original_filename, text)
@@ -136,8 +171,8 @@ def ingest(conn, data_root: Path, year: int, staged_file: Path, original_filenam
     return repo.get_document(conn, doc_id)
 
 
-def reextract(conn, data_root: Path, doc_id: int) -> dict:
-    """Re-run extraction on a stored document, e.g. after a model upgrade."""
+def reextract(conn, data_root: Path, doc_id: int, password: str | None = None) -> dict:
+    """Re-run extraction on a stored document, e.g. after a model upgrade or PDF unlock."""
     doc = repo.get_document(conn, doc_id)
     if not doc:
         raise FileNotFoundError(f"document {doc_id} not found")
@@ -147,15 +182,32 @@ def reextract(conn, data_root: Path, doc_id: int) -> dict:
         raise FileNotFoundError(f"file missing on disk: {path}")
 
     extractor = OllamaExtractor()
-    text, used_vision = extractor.read_text(path)
+    password_required = False
+    try:
+        text, used_vision = _read_text(extractor, path, password)
+    except EncryptedPDFError as exc:
+        if password is not None and exc.wrong_password:
+            raise
+        text, used_vision = "", False
+        password_required = True
+
     doc_type, confidence = extractor.classify(text) if text else ("unknown", 0.0)
     result = extractor.extract(text, doc_type) if text else None
 
-    fields = result.fields if result else {}
+    if password_required:
+        fields = {"_password_required": True}
+    else:
+        fields = result.fields if result else {}
     source = fields.get("payer_name")
     notes: list[str] = []
+    if password_required:
+        notes.append(PASSWORD_REQUIRED_NOTE)
+    elif not text:
+        notes.append("No text could be read from this file. Try a clearer scan.")
     if used_vision:
         notes.append("Read with the vision model — check every figure against the original.")
+    if confidence and confidence < 0.7:
+        notes.append(f"Document type identified with low confidence ({confidence:.0%}).")
     if result and not result.error:
         prior = repo.prior_year_fields(conn, doc["tax_year"], doc_type, source)
         notes += validators.validate(doc_type, fields, doc["tax_year"], prior)
@@ -165,7 +217,7 @@ def reextract(conn, data_root: Path, doc_id: int) -> dict:
         doc_id,
         doc_type=doc_type,
         source=source,
-        status="error" if (result and result.error) else "extracted",
+        status="error" if password_required or (result and result.error) or not text else "extracted",
         extracted_json=json.dumps(fields),
         raw_text=text[:10_000],
         extraction_model=result.model_used if result else None,
@@ -173,12 +225,20 @@ def reextract(conn, data_root: Path, doc_id: int) -> dict:
         verification_notes="\n".join(notes) if notes else None,
         verified_at=None,
     )
-    repo.set_checklist_status_for_document(conn, doc_id, "received")
 
-    embeddings = EmbeddingService(conn)
-    if embeddings.enabled():
-        embeddings.upsert_document(
-            doc_id, embeddings.document_text(doc_type, source, doc["original_filename"], text)
-        )
+    if not password_required:
+        linked = conn.execute(
+            "SELECT id FROM checklist_items WHERE document_id = ?", (doc_id,)
+        ).fetchone()
+        if linked:
+            repo.set_checklist_status_for_document(conn, doc_id, "received")
+        else:
+            repo.match_checklist_item(conn, doc["tax_year"], doc_id, doc_type, source)
+
+        embeddings = EmbeddingService(conn)
+        if embeddings.enabled():
+            embeddings.upsert_document(
+                doc_id, embeddings.document_text(doc_type, source, doc["original_filename"], text)
+            )
 
     return repo.get_document(conn, doc_id)

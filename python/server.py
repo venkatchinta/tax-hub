@@ -15,7 +15,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Query
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -36,8 +36,9 @@ import rules as rules_engine  # noqa: E402
 from csv_import import CSVImportError  # noqa: E402
 from db import connection, repository as repo  # noqa: E402
 from embeddings.service import EmbeddingService  # noqa: E402
+from extractors.pdf_text import EncryptedPDFError  # noqa: E402
 from extractors.validators import current_tax_year_default  # noqa: E402
-from models import schedule_e  # noqa: E402
+from models import documents as document_models, schedule_e  # noqa: E402
 from models.profile import TaxProfile  # noqa: E402
 
 logging.basicConfig(
@@ -174,8 +175,17 @@ def get_dashboard(year: int) -> dict:
 
 # ---- documents ---------------------------------------------------------
 
+@app.get("/doc-types")
+def get_doc_types() -> dict:
+    return {"doc_types": document_models.DOC_TYPES}
+
+
 @app.post("/years/{year}/documents")
-async def upload_document(year: int, file: UploadFile = File(...)) -> dict:
+async def upload_document(
+    year: int,
+    file: UploadFile = File(...),
+    password: str | None = Form(None),
+) -> dict:
     if not repo.get_profile(conn, year):
         raise HTTPException(400, f"Set up a profile for {year} before adding documents.")
 
@@ -184,7 +194,10 @@ async def upload_document(year: int, file: UploadFile = File(...)) -> dict:
         shutil.copyfileobj(file.file, out)
 
     try:
-        return pipeline.ingest(conn, DATA_ROOT, year, staging, file.filename)
+        return pipeline.ingest(conn, DATA_ROOT, year, staging, file.filename, password=password)
+    except EncryptedPDFError as exc:
+        staging.unlink(missing_ok=True)
+        raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
         staging.unlink(missing_ok=True)
         log.exception("ingest failed")
@@ -250,12 +263,19 @@ def put_fields(doc_id: int, body: FieldsBody) -> dict:
     return repo.get_document(conn, doc_id)
 
 
+class ReextractBody(BaseModel):
+    password: str | None = None
+
+
 @app.post("/documents/{doc_id}/reextract")
-def post_reextract(doc_id: int) -> dict:
+def post_reextract(doc_id: int, body: ReextractBody | None = None) -> dict:
     try:
-        return pipeline.reextract(conn, DATA_ROOT, doc_id)
+        pwd = body.password if body else None
+        return pipeline.reextract(conn, DATA_ROOT, doc_id, password=pwd)
     except FileNotFoundError as exc:
         raise HTTPException(404, str(exc)) from exc
+    except EncryptedPDFError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @app.get("/documents/{doc_id}/file")

@@ -3,6 +3,7 @@ node_modules/
 renderer/node_modules/
 __pycache__/
 *.py[cod]
+.pytest_cache/
 .venv/
 venv/
 
@@ -11,26 +12,66 @@ renderer/dist/
 dist/
 build/
 
-# ---- Never commit tax data ----
+# ---- Never commit tax data or personal files ----
 # The app writes everything to ~/Documents/TaxHub, outside this repo, but guard anyway.
 app.db
 app.db-wal
 app.db-shm
 *.sqlite
 *.sqlite3
+*.db
 years/
 TaxHub/
+local-data/
+private/
 app.log
 *.log
 
-# Real tax documents. Only synthetic fixtures belong in fixtures/.
+# Real tax documents, exports, and scans. Only synthetic fixtures belong in fixtures/synthetic/.
 *.pdf
 !fixtures/synthetic/*.pdf
+*.csv
+!fixtures/synthetic/*.csv
+*.tsv
+*.xlsx
+*.xls
+*.xlsm
+*.ods
+*.doc
+*.docx
+*.rtf
+*.ofx
+*.qfx
+*.qbo
+*.qif
+*.iif
+*.tax
+*.tax20*
+*.zip
+*.7z
+*.rar
+*.png
+*.jpg
+*.jpeg
+*.tif
+*.tiff
+*.bmp
+*.webp
+*.heic
 fixtures/real/
 
-# Environment and editors
+# Local-only agent rules / personal guardrails
+AGENTS.md
+.agents/
+
+# Secrets, environment, and editors
 .env
 .env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
 .DS_Store
 .vscode/
 .idea/

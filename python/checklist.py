@@ -19,6 +19,8 @@ def build(profile: TaxProfile) -> list[dict]:
     for account in profile.brokerages:
         if account.expects_1099_b:
             add("income", "1099-B", f"1099-B from {account.institution}", account.institution)
+        if account.expects_1099_da:
+            add("income", "1099-DA", f"1099-DA from {account.institution}", account.institution)
         if account.expects_1099_div:
             add("income", "1099-DIV", f"1099-DIV from {account.institution}", account.institution)
         if account.expects_1099_int:
@@ -26,6 +28,9 @@ def build(profile: TaxProfile) -> list[dict]:
 
     if profile.has_k1:
         add("income", "K-1", "Schedule K-1")
+
+    if profile.has_retirement_distributions:
+        add("income", "1099-R", "1099-R retirement / IRA distribution")
 
     if profile.primary_home:
         home = profile.primary_home
@@ -53,6 +58,12 @@ def build(profile: TaxProfile) -> list[dict]:
 
     if profile.has_marketplace_insurance:
         add("other", "1095-A", "1095-A marketplace health coverage")
+
+    if profile.has_charitable_donations:
+        add("other", "charitable_receipt", "Charitable donation receipt(s)")
+
+    if profile.purchased_vehicle:
+        add("other", "vehicle_purchase", "Vehicle purchase agreement / sales tax receipt")
 
     for exchange in profile.crypto_exchanges:
         add("other", "unknown", f"Transaction CSV export — {exchange}", exchange)

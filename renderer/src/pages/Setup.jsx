@@ -5,7 +5,7 @@ import { Button, Notice } from '../components/Primitives';
 const BLANK = {
   filing_status: 'married_filing_jointly',
   employers: [{ name: '', expects_w2: true }],
-  brokerages: [{ institution: '', expects_1099_b: true, expects_1099_div: true, expects_1099_int: false }],
+  brokerages: [{ institution: '', expects_1099_b: true, expects_1099_da: false, expects_1099_div: true, expects_1099_int: false }],
   primary_home: { address: '', has_mortgage: true, mortgage_servicer: '' },
   rentals: [],
   has_hsa: false,
@@ -15,6 +15,9 @@ const BLANK = {
   has_student_loans: false,
   has_marketplace_insurance: false,
   has_k1: false,
+  has_retirement_distributions: false,
+  has_charitable_donations: false,
+  purchased_vehicle: false,
 };
 
 const FILING_STATUSES = [
@@ -209,13 +212,14 @@ export default function Setup({ year, health, onSaved }) {
               <div className="mt-2 flex flex-wrap gap-x-5">
                 {[
                   ['expects_1099_b', '1099-B'],
+                  ['expects_1099_da', '1099-DA'],
                   ['expects_1099_div', '1099-DIV'],
                   ['expects_1099_int', '1099-INT'],
                 ].map(([key, label]) => (
                   <Check
                     key={key}
                     label={label}
-                    checked={account[key]}
+                    checked={Boolean(account[key])}
                     onChange={(v) => {
                       const next = [...profile.brokerages];
                       next[i] = { ...next[i], [key]: v };
@@ -232,7 +236,7 @@ export default function Setup({ year, health, onSaved }) {
               set({
                 brokerages: [
                   ...profile.brokerages,
-                  { institution: '', expects_1099_b: true, expects_1099_div: true, expects_1099_int: false },
+                  { institution: '', expects_1099_b: true, expects_1099_da: false, expects_1099_div: true, expects_1099_int: false },
                 ],
               })
             }
@@ -358,7 +362,22 @@ export default function Setup({ year, health, onSaved }) {
             checked={profile.has_marketplace_insurance}
             onChange={(v) => set({ has_marketplace_insurance: v })}
           />
-          <Check label="I expect a Schedule K-1" checked={profile.has_k1} onChange={(v) => set({ has_k1: v })} />
+          <Check label="I expect a Schedule K-1" checked={Boolean(profile.has_k1)} onChange={(v) => set({ has_k1: v })} />
+          <Check
+            label="I had retirement / IRA distributions (1099-R)"
+            checked={Boolean(profile.has_retirement_distributions)}
+            onChange={(v) => set({ has_retirement_distributions: v })}
+          />
+          <Check
+            label="I have charitable donation receipts"
+            checked={Boolean(profile.has_charitable_donations)}
+            onChange={(v) => set({ has_charitable_donations: v })}
+          />
+          <Check
+            label="I purchased a vehicle this year (sales tax)"
+            checked={Boolean(profile.purchased_vehicle)}
+            onChange={(v) => set({ purchased_vehicle: v })}
+          />
         </Section>
       </div>
 

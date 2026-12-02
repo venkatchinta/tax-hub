@@ -38,13 +38,15 @@ export const api = {
 
   documents: (year) => request(`/years/${year}/documents`),
   document: (id) => request(`/documents/${id}`),
+  docTypes: () => request('/doc-types'),
   searchDocuments: (year, q) =>
     request(`/years/${year}/documents/search?q=${encodeURIComponent(q)}`),
 
-  async uploadDocument(year, file) {
+  async uploadDocument(year, file, password = null) {
     const base = await baseUrl();
     const form = new FormData();
     form.append('file', file);
+    if (password) form.append('password', password);
     const res = await fetch(`${base}/years/${year}/documents`, { method: 'POST', body: form });
     if (!res.ok) {
       let detail = res.statusText;
@@ -58,7 +60,11 @@ export const api = {
 
   saveFields: (id, payload) =>
     request(`/documents/${id}/fields`, { method: 'PUT', body: JSON.stringify(payload) }),
-  reextract: (id) => request(`/documents/${id}/reextract`, { method: 'POST' }),
+  reextract: (id, password = null) =>
+    request(`/documents/${id}/reextract`, {
+      method: 'POST',
+      ...(password ? { body: JSON.stringify({ password }) } : {}),
+    }),
   deleteDocument: (id) => request(`/documents/${id}`, { method: 'DELETE' }),
   reindex: (year) => request(`/embeddings/reindex${year ? `?year=${year}` : ''}`, { method: 'POST' }),
 

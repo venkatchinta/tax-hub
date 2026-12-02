@@ -8,10 +8,12 @@ from pydantic import BaseModel, Field
 DOC_TYPES = [
     "W-2",
     "1099-B",
+    "1099-DA",
     "1099-DIV",
     "1099-INT",
     "1099-NEC",
     "1099-MISC",
+    "1099-R",
     "1098",
     "1098-E",
     "1095-A",
@@ -20,6 +22,8 @@ DOC_TYPES = [
     "property_tax_statement",
     "hoa_statement",
     "insurance_statement",
+    "charitable_receipt",
+    "vehicle_purchase",
     "K-1",
     "unknown",
 ]
@@ -27,10 +31,12 @@ DOC_TYPES = [
 CATEGORY_FOR_DOC_TYPE = {
     "W-2": "income",
     "1099-B": "income",
+    "1099-DA": "income",
     "1099-DIV": "income",
     "1099-INT": "income",
     "1099-NEC": "income",
     "1099-MISC": "income",
+    "1099-R": "income",
     "K-1": "income",
     "1098": "primary_home",
     "property_tax_statement": "primary_home",
@@ -40,6 +46,8 @@ CATEGORY_FOR_DOC_TYPE = {
     "1099-SA": "hsa",
     "1098-E": "other",
     "1095-A": "other",
+    "charitable_receipt": "other",
+    "vehicle_purchase": "other",
     "unknown": "other",
 }
 
@@ -58,6 +66,11 @@ class W2(BaseDoc):
     social_security_tax_box4: float | None = None
     medicare_wages_box5: float | None = None
     medicare_tax_box6: float | None = None
+    box12_d_401k: float | None = Field(None, description="Box 12 Code D traditional 401(k) elective deferrals")
+    box12_aa_roth_401k: float | None = Field(None, description="Box 12 Code AA designated Roth 401(k) contributions")
+    box12_w_employer_hsa: float | None = Field(None, description="Box 12 Code W employer & cafeteria-plan HSA contributions")
+    box12_c_group_term_life: float | None = Field(None, description="Box 12 Code C taxable group-term life insurance")
+    box12_dd_health_coverage: float | None = Field(None, description="Box 12 Code DD employer-sponsored health coverage cost")
     state: str | None = None
     state_wages_box16: float | None = None
     state_tax_box17: float | None = None
@@ -71,6 +84,18 @@ class Form1099B(BaseDoc):
     long_term_cost_basis: float | None = None
     federal_tax_withheld: float | None = None
     wash_sale_disallowed: float | None = None
+
+
+class Form1099DA(BaseDoc):
+    account_number: str | None = None
+    short_term_proceeds: float | None = None
+    short_term_cost_basis: float | None = None
+    long_term_proceeds: float | None = None
+    long_term_cost_basis: float | None = None
+    basis_reported_to_irs: bool | None = Field(
+        None, description="Whether cost basis was reported to the IRS (Box G/J vs Box H/K)"
+    )
+    federal_tax_withheld_box4: float | None = None
 
 
 class Form1099DIV(BaseDoc):
@@ -99,6 +124,20 @@ class Form1099MISC(BaseDoc):
     rents_box1: float | None = None
     other_income_box3: float | None = None
     federal_tax_withheld_box4: float | None = None
+
+
+class Form1099R(BaseDoc):
+    gross_distribution_box1: float | None = None
+    taxable_amount_box2a: float | None = None
+    taxable_amount_not_determined_box2b: bool | None = None
+    capital_gain_box3: float | None = None
+    federal_tax_withheld_box4: float | None = None
+    employee_contributions_box5: float | None = None
+    distribution_codes_box7: str | None = Field(
+        None, description="Box 7 distribution code(s), e.g. '7', 'G', 'J, P'"
+    )
+    is_ira_sep_simple: bool | None = None
+    state_tax_withheld_box14: float | None = None
 
 
 class Form1098(BaseDoc):
@@ -136,10 +175,17 @@ class Form1095A(BaseDoc):
 
 class ScheduleK1(BaseDoc):
     entity_ein: str | None = None
+    ownership_percentage: float | None = Field(None, description="Ending profit/capital ownership percentage")
     ordinary_business_income: float | None = None
     rental_real_estate_income: float | None = None
     interest_income: float | None = None
     dividend_income: float | None = None
+    self_employment_earnings_box14: float | None = None
+    distributions_box19: float | None = None
+    qbi_income_box20_z: float | None = Field(None, description="Section 199A QBI income or loss from Box 20 Code Z")
+    beginning_capital_account: float | None = None
+    ending_capital_account: float | None = None
+    is_passive_activity: bool | None = None
 
 
 class PropertyTaxStatement(BaseDoc):
@@ -163,6 +209,26 @@ class InsuranceStatement(BaseDoc):
     coverage_period: str | None = None
 
 
+class CharitableReceipt(BaseDoc):
+    organization_name: str | None = None
+    organization_ein: str | None = None
+    donation_date: str | None = None
+    donation_amount: float | None = None
+    donation_type: str | None = Field(None, description="'cash' or 'noncash'")
+    tax_deductible: bool | None = Field(None, description="Whether the receipt is from an eligible 501(c)(3) charity")
+    goods_or_services_received: bool | None = None
+
+
+class VehiclePurchase(BaseDoc):
+    purchase_date: str | None = None
+    vehicle_year: int | None = None
+    make_model: str | None = None
+    vin: str | None = None
+    sale_price: float | None = None
+    sales_tax_paid: float | None = None
+    lienholder: str | None = None
+
+
 class GenericDocument(BaseDoc):
     summary: str | None = Field(None, description="One-sentence description of the document")
     total_amount: float | None = None
@@ -171,10 +237,12 @@ class GenericDocument(BaseDoc):
 SCHEMA_FOR_DOC_TYPE: dict[str, type[BaseDoc]] = {
     "W-2": W2,
     "1099-B": Form1099B,
+    "1099-DA": Form1099DA,
     "1099-DIV": Form1099DIV,
     "1099-INT": Form1099INT,
     "1099-NEC": Form1099NEC,
     "1099-MISC": Form1099MISC,
+    "1099-R": Form1099R,
     "1098": Form1098,
     "1098-E": Form1098E,
     "5498-SA": Form5498SA,
@@ -184,6 +252,8 @@ SCHEMA_FOR_DOC_TYPE: dict[str, type[BaseDoc]] = {
     "property_tax_statement": PropertyTaxStatement,
     "hoa_statement": HOAStatement,
     "insurance_statement": InsuranceStatement,
+    "charitable_receipt": CharitableReceipt,
+    "vehicle_purchase": VehiclePurchase,
     "unknown": GenericDocument,
 }
 

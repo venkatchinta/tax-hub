@@ -39,6 +39,11 @@ FIELD_LABELS = {
         ("social_security_tax_box4", "Box 4 — Social security tax withheld"),
         ("medicare_wages_box5", "Box 5 — Medicare wages and tips"),
         ("medicare_tax_box6", "Box 6 — Medicare tax withheld"),
+        ("box12_d_401k", "Box 12 Code D — Traditional 401(k) deferrals"),
+        ("box12_aa_roth_401k", "Box 12 Code AA — Designated Roth 401(k)"),
+        ("box12_w_employer_hsa", "Box 12 Code W — Employer HSA contributions"),
+        ("box12_c_group_term_life", "Box 12 Code C — Group-term life insurance"),
+        ("box12_dd_health_coverage", "Box 12 Code DD — Employer health coverage cost"),
         ("state_wages_box16", "Box 16 — State wages"),
         ("state_tax_box17", "Box 17 — State income tax"),
     ],
@@ -63,16 +68,35 @@ FIELD_LABELS = {
         ("wash_sale_disallowed", "Wash sale loss disallowed"),
         ("federal_tax_withheld", "Federal income tax withheld"),
     ],
+    "1099-DA": [
+        ("short_term_proceeds", "Short-term digital asset proceeds"),
+        ("short_term_cost_basis", "Short-term digital asset cost basis"),
+        ("long_term_proceeds", "Long-term digital asset proceeds"),
+        ("long_term_cost_basis", "Long-term digital asset cost basis"),
+        ("basis_reported_to_irs", "Basis reported to IRS"),
+        ("federal_tax_withheld_box4", "Box 4 — Federal income tax withheld"),
+    ],
     "1099-NEC": [("nonemployee_compensation_box1", "Box 1 — Nonemployee compensation")],
     "1099-MISC": [
         ("rents_box1", "Box 1 — Rents"),
         ("other_income_box3", "Box 3 — Other income"),
     ],
+    "1099-R": [
+        ("gross_distribution_box1", "Box 1 — Gross distribution"),
+        ("taxable_amount_box2a", "Box 2a — Taxable amount"),
+        ("federal_tax_withheld_box4", "Box 4 — Federal income tax withheld"),
+        ("distribution_codes_box7", "Box 7 — Distribution code(s)"),
+    ],
     "K-1": [
-        ("ordinary_business_income", "Ordinary business income"),
-        ("rental_real_estate_income", "Rental real estate income"),
-        ("interest_income", "Interest income"),
-        ("dividend_income", "Dividend income"),
+        ("ownership_percentage", "Ending ownership percentage"),
+        ("ordinary_business_income", "Box 1 — Ordinary business income (loss)"),
+        ("rental_real_estate_income", "Box 2 — Net rental real estate income (loss)"),
+        ("interest_income", "Box 5 — Interest income"),
+        ("dividend_income", "Box 6 — Dividend income"),
+        ("self_employment_earnings_box14", "Box 14 — Self-employment earnings"),
+        ("distributions_box19", "Box 19 — Distributions"),
+        ("qbi_income_box20_z", "Box 20 Code Z — Section 199A QBI"),
+        ("ending_capital_account", "Ending capital account"),
     ],
     "1098": [
         ("mortgage_interest_box1", "Box 1 — Mortgage interest received"),
@@ -82,6 +106,20 @@ FIELD_LABELS = {
     ],
     "1098-E": [("student_loan_interest_box1", "Box 1 — Student loan interest")],
     "property_tax_statement": [("total_tax_paid", "Total property tax paid")],
+    "charitable_receipt": [
+        ("organization_name", "Organization"),
+        ("donation_date", "Donation date"),
+        ("donation_amount", "Donation amount"),
+        ("donation_type", "Donation type"),
+        ("tax_deductible", "Tax-deductible (501(c)(3))"),
+    ],
+    "vehicle_purchase": [
+        ("make_model", "Vehicle"),
+        ("purchase_date", "Purchase date"),
+        ("sale_price", "Sale price"),
+        ("sales_tax_paid", "Sales tax paid"),
+        ("vin", "VIN"),
+    ],
     "5498-SA": [
         ("employee_contributions_box2", "Box 2 — Contributions made this year"),
         ("total_contributions_box3", "Box 3 — Total contributions for the year"),
@@ -104,12 +142,16 @@ SECTION_FOR_DOC = {
     "1099-INT": "interest_dividends",
     "1099-DIV": "interest_dividends",
     "1099-B": "capital_gains",
+    "1099-DA": "capital_gains",
     "1099-NEC": "other_income",
     "1099-MISC": "other_income",
+    "1099-R": "other_income",
     "K-1": "other_income",
     "1098": "home",
     "1098-E": "other_income",
     "property_tax_statement": "home",
+    "charitable_receipt": "home",
+    "vehicle_purchase": "home",
     "5498-SA": "hsa",
     "1099-SA": "hsa",
     "1095-A": "health_coverage",
@@ -172,7 +214,8 @@ def collect(conn: sqlite3.Connection, tax_year: int) -> dict:
             value = doc["fields"].get(field)
             if value in (None, ""):
                 continue
-            entries.append((label, _format(value)))
+            formatted = f"{value:g}%" if field.endswith("_percentage") and isinstance(value, (int, float)) else _format(value)
+            entries.append((label, formatted))
         if entries:
             sections[section].append({
                 "label": f"{doc['doc_type']}{f' — {doc[chr(39)+chr(39)]}' if False else ''}"

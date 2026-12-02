@@ -4,30 +4,37 @@ import {
   Amount, Button, FormBox, Notice, StatusTag, boxNumber, humanizeField,
 } from '../components/Primitives';
 
-const DOC_TYPES = [
-  'W-2', '1099-B', '1099-DIV', '1099-INT', '1099-NEC', '1099-MISC', '1098', '1098-E',
-  '1095-A', '5498-SA', '1099-SA', 'property_tax_statement', 'hoa_statement',
-  'insurance_statement', 'K-1', 'unknown',
+const DEFAULT_DOC_TYPES = [
+  'W-2', '1099-B', '1099-DA', '1099-DIV', '1099-INT', '1099-NEC', '1099-MISC', '1099-R',
+  '1098', '1098-E', '1095-A', '5498-SA', '1099-SA', 'property_tax_statement',
+  'hoa_statement', 'insurance_statement', 'charitable_receipt', 'vehicle_purchase',
+  'K-1', 'unknown',
 ];
 
 export default function DocumentReview({ documentId, onBack, onChanged }) {
   const [doc, setDoc] = useState(null);
+  const [docTypes, setDocTypes] = useState(DEFAULT_DOC_TYPES);
   const [fields, setFields] = useState({});
   const [docType, setDocType] = useState('');
   const [source, setSource] = useState('');
   const [fileUrl, setFileUrl] = useState(null);
+  const [pdfPassword, setPdfPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [dismissedNotes, setDismissedNotes] = useState(false);
 
   useEffect(() => {
     let active = true;
+    api.docTypes()
+      .then((res) => { if (active && res?.doc_types?.length) setDocTypes(res.doc_types); })
+      .catch(() => {});
     api.document(documentId).then((d) => {
       if (!active) return;
       setDoc(d);
       setFields(d.extracted || {});
       setDocType(d.doc_type || 'unknown');
       setSource(d.source || '');
+      setPdfPassword('');
       setDismissedNotes(false);
     });
     api.fileUrl(documentId).then((u) => active && setFileUrl(u));
@@ -39,6 +46,7 @@ export default function DocumentReview({ documentId, onBack, onChanged }) {
   }
 
   const parseValue = (key, raw) => {
+    if (typeof raw === 'boolean') return raw;
     if (raw === '' || raw === null) return null;
     const isNumeric = typeof doc.extracted?.[key] === 'number' || /^-?[\d.,]+$/.test(raw);
     if (!isNumeric) return raw;
@@ -50,7 +58,10 @@ export default function DocumentReview({ documentId, onBack, onChanged }) {
     setBusy(true);
     setError(null);
     try {
-      await api.saveFields(documentId, { fields, doc_type: docType, source: source || null });
+      const cleanFields = Object.fromEntries(
+        Object.entries(fields).filter(([k]) => !k.startsWith('_')),
+      );
+      await api.saveFields(documentId, { fields: cleanFields, doc_type: docType, source: source || null });
       onChanged?.();
       onBack();
     } catch (err) {
@@ -60,20 +71,30 @@ export default function DocumentReview({ documentId, onBack, onChanged }) {
     }
   };
 
-  const rerun = async () => {
+  const rerun = async (password = null) => {
     setBusy(true);
     setError(null);
     try {
-      const updated = await api.reextract(documentId);
+      const updated = await api.reextract(documentId, password);
       setDoc(updated);
       setFields(updated.extracted || {});
       setDocType(updated.doc_type || 'unknown');
       setSource(updated.source || '');
+      setPdfPassword('');
+      onChanged?.();
     } catch (err) {
       setError(err.message);
     } finally {
       setBusy(false);
     }
+  };
+
+  const unlockAndRead = async (e) => {
+    e.preventDefault();
+    if (!pdfPassword) return;
+    const pwd = pdfPassword;
+    setPdfPassword('');
+    await rerun(pwd);
   };
 
   const remove = async () => {
@@ -91,6 +112,7 @@ export default function DocumentReview({ documentId, onBack, onChanged }) {
   const notes = (doc.verification_notes || '').split('\n').filter(Boolean);
   const entries = Object.entries(fields).filter(([k]) => !k.startsWith('_'));
   const extractionError = fields._extraction_error;
+  const passwordRequired = Boolean(fields._password_required);
 
   return (
     <div className="flex h-full flex-col">
@@ -108,7 +130,7 @@ export default function DocumentReview({ documentId, onBack, onChanged }) {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <StatusTag status={doc.status} />
-          <Button variant="quiet" onClick={rerun} disabled={busy}>Read again</Button>
+          <Button variant="quiet" onClick={() => rerun()} disabled={busy}>Read again</Button>
           <Button variant="danger" onClick={remove} disabled={busy}>Remove</Button>
           <Button onClick={verify} disabled={busy}>
             {busy ? 'Saving…' : 'Confirm these figures'}
@@ -131,6 +153,31 @@ export default function DocumentReview({ documentId, onBack, onChanged }) {
           {error && (
             <div className="mb-4">
               <Notice tone="error" title="Something went wrong">{error}</Notice>
+            </div>
+          )}
+
+          {passwordRequired && (
+            <div className="mb-4">
+              <Notice tone="warn" title="Password-protected PDF">
+                <p>
+                  Enter the PDF password to unlock and extract this document locally. The password
+                  is used once in memory and is never stored on disk or in logs.
+                </p>
+                <form onSubmit={unlockAndRead} className="mt-3 flex gap-2">
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={pdfPassword}
+                    onChange={(e) => setPdfPassword(e.target.value)}
+                    placeholder="PDF password"
+                    className="flex-1 rounded-sm border border-rule bg-paper px-2.5 py-1.5 text-[13px] text-ink
+                      outline-none placeholder:text-ink/35 focus:border-ledger"
+                  />
+                  <Button type="submit" disabled={busy || !pdfPassword}>
+                    {busy ? 'Unlocking…' : 'Unlock & read'}
+                  </Button>
+                </form>
+              </Notice>
             </div>
           )}
 
@@ -167,7 +214,7 @@ export default function DocumentReview({ documentId, onBack, onChanged }) {
                 className="w-full rounded-sm border border-rule bg-paper px-2.5 py-2 text-[14px] text-ink
                   outline-none focus:border-ledger"
               >
-                {DOC_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+                {docTypes.map((t) => <option key={t} value={t}>{t}</option>)}
               </select>
             </label>
             <label className="block">
@@ -190,7 +237,9 @@ export default function DocumentReview({ documentId, onBack, onChanged }) {
 
           {entries.length === 0 ? (
             <p className="rounded-sm border border-dashed border-rule px-4 py-8 text-center text-[13px] text-ink/55">
-              No fields were extracted. Change the document type above and read it again.
+              {passwordRequired
+                ? 'Unlock the PDF above to extract its fields.'
+                : 'No fields were extracted. Change the document type above and read it again.'}
             </p>
           ) : (
             <div className="grid grid-cols-2 gap-3">
@@ -203,10 +252,22 @@ export default function DocumentReview({ documentId, onBack, onChanged }) {
                     doc.status === 'verified' ? 'verified' : value === null ? 'empty' : 'neutral'
                   }
                 >
-                  <Amount
-                    value={value}
-                    onChange={(raw) => setFields((f) => ({ ...f, [key]: parseValue(key, raw) }))}
-                  />
+                  {typeof value === 'boolean' ? (
+                    <div className="mt-1 flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={value}
+                        onChange={(e) => setFields((f) => ({ ...f, [key]: e.target.checked }))}
+                        className="h-4 w-4 accent-ledger"
+                      />
+                      <span className="font-mono text-[13px] text-ink">{value ? 'Yes' : 'No'}</span>
+                    </div>
+                  ) : (
+                    <Amount
+                      value={value}
+                      onChange={(raw) => setFields((f) => ({ ...f, [key]: parseValue(key, raw) }))}
+                    />
+                  )}
                 </FormBox>
               ))}
             </div>

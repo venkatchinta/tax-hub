@@ -55,14 +55,18 @@ class DocumentExtractor(ABC):
 
 
 class OllamaExtractor(DocumentExtractor):
-    def read_text(self, path: Path) -> tuple[str, bool]:
-        """Return (text, used_vision). Falls back to the vision model for scans."""
-        text = pdf_text.extract_text(path)
+    def read_text(self, path: Path, password: str | None = None) -> tuple[str, bool]:
+        """Return (text, used_vision). Falls back to the vision model for scans.
+
+        Propagates EncryptedPDFError when a PDF is password-protected and cannot
+        be unlocked with the supplied password.
+        """
+        text = pdf_text.extract_text(path, password=password)
         if not pdf_text.needs_vision(text):
             return text, False
 
         log.info("%s has no usable text layer; using vision model", path.name)
-        images = pdf_text.render_pages(path)
+        images = pdf_text.render_pages(path, password=password)
         if not images:
             return text, False
 

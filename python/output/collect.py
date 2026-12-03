@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
+import carryforwards as cf
 import expenses
 from crypto.basis import summary as crypto_summary
 from issues import engine as issues_engine
@@ -27,6 +28,8 @@ SECTION_ORDER = [
     "home",
     "hsa",
     "health_coverage",
+    "carryforwards",
+    "foreign_reporting",
     "estimated_payments",
 ]
 
@@ -120,6 +123,13 @@ FIELD_LABELS = {
         ("sales_tax_paid", "Sales tax paid"),
         ("vin", "VIN"),
     ],
+    "foreign_account_statement": [
+        ("institution_name", "Foreign institution"),
+        ("country", "Country"),
+        ("max_value_usd", "Maximum balance (USD — FBAR)"),
+        ("year_end_value_usd", "Year-end balance (USD)"),
+        ("interest_earned_usd", "Interest earned (USD)"),
+    ],
     "5498-SA": [
         ("employee_contributions_box2", "Box 2 — Contributions made this year"),
         ("total_contributions_box3", "Box 3 — Total contributions for the year"),
@@ -152,6 +162,7 @@ SECTION_FOR_DOC = {
     "property_tax_statement": "home",
     "charitable_receipt": "home",
     "vehicle_purchase": "home",
+    "foreign_account_statement": "foreign_reporting",
     "5498-SA": "hsa",
     "1099-SA": "hsa",
     "1095-A": "health_coverage",
@@ -167,6 +178,8 @@ SECTION_TITLES = {
     "home": "Homeownership deductions",
     "hsa": "Health savings account",
     "health_coverage": "Health coverage",
+    "carryforwards": "Loss carryforwards (prior & next year)",
+    "foreign_reporting": "Foreign accounts and FBAR",
     "estimated_payments": "Estimated tax payments",
 }
 
@@ -180,6 +193,8 @@ TURBOTAX_SCREEN = {
     "home": "Deductions & Credits → Your Home",
     "hsa": "Deductions & Credits → Medical → HSA, MSA Contributions",
     "health_coverage": "Deductions & Credits → Medical → Affordable Care Act",
+    "carryforwards": "Wages & Income / Carryovers → Prior-Year Unallowed Losses",
+    "foreign_reporting": "Wages & Income → Interest and Dividends → Schedule B Part III / FinCEN 114 (FBAR)",
     "estimated_payments": "Deductions & Credits → Estimates and Other Taxes Paid",
 }
 
@@ -228,17 +243,52 @@ def collect(conn: sqlite3.Connection, tax_year: int) -> dict:
     for block in rental["blocks"]:
         sections["rental"].append(block)
 
+    depreciation = cf.depreciation_summary(conn, tax_year)
+    for prop_label, depr_total in depreciation["by_property"].items():
+        if depr_total > 0:
+            sections["rental"].append({
+                "label": f"Depreciation (Line 18) — {prop_label}",
+                "entries": [("Current-year MACRS depreciation", _format(depr_total))],
+            })
+
     crypto = _crypto(conn, tax_year)
     for block in crypto["blocks"]:
         sections["capital_gains"].append(block)
     for block in crypto["income_blocks"]:
         sections["other_income"].append(block)
 
+    carryforwards_data = cf.carryforward_summary(conn, tax_year)
+    for item in carryforwards_data["items"]:
+        kind_label = cf.CARRYFORWARD_KINDS[item["kind"]][0]
+        title = f"{kind_label} — {item['activity_name']}" if item["activity_name"] else kind_label
+        sections["carryforwards"].append({
+            "label": title,
+            "entries": [
+                ("Prior unallowed balance", _format(item["prior_unallowed"])),
+                ("Current-year addition / adjustment", _format(item["current_year_change"])),
+                ("Allowed this year", _format(item["allowed_this_year"])),
+                ("Ending carryforward to next year", _format(item["ending_balance"])),
+            ],
+        })
+
+    if profile.get("has_foreign_accounts"):
+        countries = [c.strip() for c in profile.get("foreign_account_countries", []) if c and c.strip()]
+        sections["foreign_reporting"].insert(0, {
+            "label": "Schedule B Part III & FinCEN Form 114 (FBAR)",
+            "entries": [
+                ("Foreign financial accounts held", "Yes"),
+                ("Countries", ", ".join(countries) if countries else "See statements"),
+                ("FBAR note", "File FinCEN Form 114 separately if aggregate foreign balances exceeded $10,000 at any time"),
+            ],
+        })
+
     return {
         "tax_year": tax_year,
         "profile": profile,
         "sections": sections,
         "rental": rental,
+        "depreciation": depreciation,
+        "carryforwards": carryforwards_data,
         "crypto": crypto,
         "readiness": issues_engine.readiness(conn, tax_year),
         "open_issues": issues_engine.list_issues(conn, tax_year, status="open"),

@@ -33,6 +33,8 @@ class RentalProperty(BaseModel):
     has_mortgage: bool = True
     mortgage_servicer: str | None = None
     has_hoa: bool = False
+    is_foreign: bool = False
+    country: str | None = None
 
 
 class PrimaryHome(BaseModel):
@@ -57,5 +59,7 @@ class TaxProfile(BaseModel):
     has_retirement_distributions: bool = False
     has_charitable_donations: bool = False
     purchased_vehicle: bool = False
+    has_foreign_accounts: bool = False
+    foreign_account_countries: list[str] = Field(default_factory=list)
     made_estimated_payments: bool = False
     notes: str | None = None

@@ -32,8 +32,8 @@ filename is ever sent to a remote service.
 
 **Crypto (M3)**
 
-11. You import exports from Coinbase, Kraken, Gemini, or any wallet. The format
-    is detected from the headers.
+11. You import exports from Coinbase, Kraken, Gemini, Crypto.com, Robinhood, or
+    any wallet. The format is detected from the headers.
 12. Transfers between your own accounts are paired automatically, so moving coins
     is not mistaken for selling them.
 13. Cost basis is computed lot by lot — FIFO by default, or specific
@@ -141,7 +141,7 @@ The expense review queue is built for speed:
 ### Tests
 
 ```bash
-npm run test:python             # 192 tests, no Ollama required
+npm run test:python             # 196 tests, no Ollama required
 python scripts/privacy_check.py --mode repo
 ```
 
@@ -167,10 +167,11 @@ with signed amounts and a bank export with separate debit and credit columns —
 covering repairs, utilities, a capital improvement, and a personal charge that
 should be excluded.
 
-Three crypto exports are there too: a Coinbase history with a prior-year buy, a
+Five crypto exports are there too: a Coinbase history with a prior-year buy, a
 crypto-to-crypto convert, staking income, and a wallet send; a matching wallet
-import for that send; and a Kraken ledger with its asset aliases and missing USD
-values.
+import for that send; a Kraken ledger with its asset aliases and missing USD
+values; a Crypto.com App export; and a Robinhood activity export that pairs an
+incoming ETH transfer with the Crypto.com withdrawal.
 
 ---
 
@@ -199,7 +200,7 @@ Electron main  ──spawns──▶  Python sidecar (FastAPI, 127.0.0.1)
 | `python/rules.py` | Standing rules learned from your corrections |
 | `python/receipts.py` | Receipt OCR and amount/date matching |
 | `python/classifiers/` | Batch Schedule E classification with confidence thresholds |
-| `python/crypto/parsers.py` | Coinbase, Kraken, Gemini, Etherscan, and generic export parsers |
+| `python/crypto/parsers.py` | Coinbase, Kraken, Gemini, Crypto.com, Robinhood, Etherscan, and generic export parsers |
 | `python/crypto/ledger.py` | Crypto import, transfer matching, manual reclassification |
 | `python/crypto/basis.py` | Lot tracking and FIFO / specific-ID cost basis. No model involved |
 | `python/crypto/form8949.py` | Form 8949 and Schedule 1 CSV generation |

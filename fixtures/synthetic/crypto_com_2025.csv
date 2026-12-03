@@ -1,0 +1,10 @@
+Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash
+2024-02-10 14:00:00,USD Deposit,USD,25000.00,,,USD,25000.00,25000.00,viban_deposit,
+2024-02-11 09:30:00,USD -> BTC,USD,-20000.00,BTC,0.50000000,USD,20000.00,20000.00,viban_purchase,
+2025-03-15 11:20:00,BTC -> ETH,BTC,-0.10000000,ETH,2.00000000,USD,6000.00,6000.00,crypto_exchange,
+2025-04-01 08:00:00,Crypto Earn Interest,ETH,0.05000000,,,USD,150.00,150.00,crypto_earn_interest_paid,
+2025-04-05 10:00:00,CRO Lockup,CRO,-500.00,,,USD,50.00,50.00,lockup_lock,
+2025-05-10 15:00:00,Withdraw ETH,ETH,-1.00000000,,,USD,3200.00,3200.00,crypto_withdrawal,0xsyntheticcdc001
+2025-06-20 18:45:00,BTC -> USD,BTC,-0.20000000,USD,14000.00,USD,14000.00,14000.00,crypto_viban_exchange,
+2025-07-01 12:00:00,Card Rebate,CRO,10.00,,,USD,1.20,1.20,referral_card_cashback,
+2025-08-15 16:30:00,Merchant Spend,USDC,-250.00,,,USD,250.00,250.00,crypto_payment,

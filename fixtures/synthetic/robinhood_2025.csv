@@ -1,0 +1,8 @@
+Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount
+01/15/2024,01/15/2024,01/15/2024,,ACH Deposit,ACH,,,"$10,000.00"
+01/16/2024,01/16/2024,01/16/2024,BTC,Bitcoin Market Buy,Buy,0.20000000,"$40,000.00","($8,000.00)"
+05/10/2025,05/10/2025,05/10/2025,ETH,Crypto Transfer In,CDEP,0.99800000,"$3,200.00",
+06/01/2025,06/01/2025,06/01/2025,ETH,ETH Staking Reward,STAK,0.02500000,"$3,200.00",$80.00
+09/12/2025,09/12/2025,09/12/2025,BTC,Bitcoin Market Sell,Sell,0.20000000,"$65,000.00","$13,000.00"
+
+"The data provided is for informational purposes only and does not constitute tax advice."

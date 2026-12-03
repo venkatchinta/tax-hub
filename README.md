@@ -141,7 +141,7 @@ The expense review queue is built for speed:
 ### Tests
 
 ```bash
-npm run test:python             # 184 tests, no Ollama required
+npm run test:python             # 192 tests, no Ollama required
 python scripts/privacy_check.py --mode repo
 ```
 
@@ -343,7 +343,11 @@ state exactly what triggered it.
 - A figure up or down more than 30% against last year, above a $500 floor
 - A document type you filed last year and not this year
 - Two documents of the same type from the same issuer
-- HSA contributions above the family limit
+- Excess Social Security tax withheld across multiple W-2s (Schedule 3 Line 11 credit) or over-withheld by a single employer
+- Additional Medicare Tax (Form 8959) and Net Investment Income Tax (Form 8960) threshold alerts by filing status
+- Cash-basis payment dates outside the tax year on property tax, charitable, and vehicle purchase receipts
+- Form 1099-R Box 7 Code `P` (prior-year taxable excess contribution) and Code `1` (early distribution / Form 5329) alerts
+- Combined W-2 Box 12 Code `W` and Form 5498-SA HSA limit & reconciliation checks
 - A rental with no insurance or property tax recorded
 - A repair of $2,500 or more that might be a capital improvement
 - Crypto sold with no cost basis behind it

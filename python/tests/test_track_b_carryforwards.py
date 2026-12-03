@@ -276,14 +276,15 @@ def test_depreciation_crud_and_rollover(db):
 def test_foreign_rental_and_accounts_in_checklist_and_packet(db):
     assert "foreign_account_statement" in doc_models.DOC_TYPES
     stmt = doc_models.ForeignAccountStatement(
-        institution="Example Overseas Bank",
+        institution_name="Example Overseas Bank",
         country="Canada",
+        account_type="bank",
         currency="CAD",
-        max_balance_usd=18500.00,
+        max_value_usd=18500.00,
+        year_end_value_usd=14200.00,
         interest_earned_usd=420.00,
-        foreign_tax_paid_usd=63.00,
     )
-    assert stmt.max_balance_usd == 18500.00
+    assert stmt.max_value_usd == 18500.00
 
     profile = repo.get_profile(db, 2025)
     items = checklist_builder.build(profile)

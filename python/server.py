@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+import carryforwards as cf  # noqa: E402
 import checklist as checklist_builder  # noqa: E402
 import expenses  # noqa: E402
 from crypto import form8949, ledger  # noqa: E402
@@ -881,6 +882,110 @@ def package_file(package_id: int, filename: str):
     if not str(path).startswith(str(directory)) or not path.exists():
         raise HTTPException(404, "File not found")
     return FileResponse(path, filename=path.name)
+
+
+# =======================================================================
+# Milestone 6 (Track B) — carryforwards & rental depreciation schedules
+# =======================================================================
+
+@app.get("/years/{year}/carryforwards")
+def get_carryforwards(year: int) -> dict:
+    return cf.carryforward_summary(conn, year)
+
+
+class CarryforwardBody(BaseModel):
+    kind: str
+    activity_name: str = ""
+    prior_unallowed: float = 0.0
+    current_year_change: float = 0.0
+    allowed_this_year: float = 0.0
+    source_form: str | None = None
+    notes: str | None = None
+
+
+@app.post("/years/{year}/carryforwards")
+def save_carryforward(year: int, body: CarryforwardBody) -> dict:
+    if not repo.get_profile(conn, year):
+        raise HTTPException(400, f"Set up a profile for {year} first.")
+    try:
+        return cf.upsert_carryforward(
+            conn,
+            tax_year=year,
+            kind=body.kind,
+            activity_name=body.activity_name,
+            prior_unallowed=body.prior_unallowed,
+            current_year_change=body.current_year_change,
+            allowed_this_year=body.allowed_this_year,
+            source_form=body.source_form,
+            notes=body.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.delete("/carryforwards/{entry_id}")
+def remove_carryforward(entry_id: int) -> dict:
+    cf.delete_carryforward(conn, entry_id)
+    return {"deleted": entry_id}
+
+
+@app.post("/years/{year}/carryforwards/rollover")
+def rollover_carryforwards(year: int) -> dict:
+    if not repo.get_profile(conn, year):
+        raise HTTPException(400, f"Set up a profile for {year} first.")
+    return cf.rollover_carryforwards(conn, year)
+
+
+@app.get("/years/{year}/depreciation")
+def get_depreciation(year: int, property_id: int | None = None) -> dict:
+    return cf.depreciation_summary(conn, year, property_id)
+
+
+class DepreciationAssetBody(BaseModel):
+    property_label: str
+    description: str
+    placed_in_service: str
+    cost_basis: float
+    asset_kind: str = "residential_rental"
+    recovery_years: float | None = None
+    prior_depreciation: float = 0.0
+    property_id: int | None = None
+    notes: str | None = None
+
+
+@app.post("/years/{year}/depreciation")
+def create_depreciation_asset(year: int, body: DepreciationAssetBody) -> dict:
+    if not repo.get_profile(conn, year):
+        raise HTTPException(400, f"Set up a profile for {year} first.")
+    try:
+        return cf.add_depreciation_asset(
+            conn,
+            tax_year=year,
+            property_label=body.property_label,
+            description=body.description,
+            placed_in_service=body.placed_in_service,
+            cost_basis=body.cost_basis,
+            asset_kind=body.asset_kind,
+            recovery_years=body.recovery_years,
+            prior_depreciation=body.prior_depreciation,
+            property_id=body.property_id,
+            notes=body.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.delete("/depreciation/{asset_id}")
+def remove_depreciation_asset(asset_id: int) -> dict:
+    cf.delete_depreciation_asset(conn, asset_id)
+    return {"deleted": asset_id}
+
+
+@app.post("/years/{year}/depreciation/rollover")
+def rollover_depreciation(year: int) -> dict:
+    if not repo.get_profile(conn, year):
+        raise HTTPException(400, f"Set up a profile for {year} first.")
+    return cf.rollover_depreciation_assets(conn, year)
 
 
 def main() -> None:

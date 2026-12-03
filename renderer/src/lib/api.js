@@ -250,6 +250,23 @@ export const api = {
     request(`/years/${year}/package?export_anyway=${exportAnyway}`, { method: 'POST' }),
   packages: (year) => request(`/years/${year}/packages`),
 
+  // ---- Track B: carryforwards & rental depreciation ----
+
+  carryforwards: (year) => request(`/years/${year}/carryforwards`),
+  saveCarryforward: (year, body) =>
+    request(`/years/${year}/carryforwards`, { method: 'POST', body: JSON.stringify(body) }),
+  deleteCarryforward: (id) => request(`/carryforwards/${id}`, { method: 'DELETE' }),
+  rolloverCarryforwards: (year) =>
+    request(`/years/${year}/carryforwards/rollover`, { method: 'POST' }),
+
+  depreciation: (year, propertyId) =>
+    request(`/years/${year}/depreciation${propertyId != null ? `?property_id=${propertyId}` : ''}`),
+  addDepreciationAsset: (year, body) =>
+    request(`/years/${year}/depreciation`, { method: 'POST', body: JSON.stringify(body) }),
+  deleteDepreciationAsset: (id) => request(`/depreciation/${id}`, { method: 'DELETE' }),
+  rolloverDepreciation: (year) =>
+    request(`/years/${year}/depreciation/rollover`, { method: 'POST' }),
+
   async packageFileUrl(packageId, filename) {
     const base = await baseUrl();
     return `${base}/packages/${packageId}/files/${encodeURIComponent(filename)}`;

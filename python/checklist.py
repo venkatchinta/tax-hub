@@ -40,13 +40,14 @@ def build(profile: TaxProfile) -> list[dict]:
         add("primary_home", "property_tax_statement", "Property tax statement (primary home)")
 
     for rental in profile.rentals:
+        suffix = f" ({rental.country})" if rental.is_foreign and rental.country else (" (Foreign)" if rental.is_foreign else "")
         if rental.has_mortgage:
             servicer = rental.mortgage_servicer or "mortgage servicer"
-            add("rental", "1098", f"1098 mortgage interest — {rental.label} ({servicer})", rental.mortgage_servicer)
-        add("rental", "property_tax_statement", f"Property tax statement — {rental.label}", rental.label)
-        add("rental", "insurance_statement", f"Insurance statement — {rental.label}", rental.label)
+            add("rental", "1098", f"1098 mortgage interest — {rental.label}{suffix} ({servicer})", rental.mortgage_servicer)
+        add("rental", "property_tax_statement", f"Property tax statement — {rental.label}{suffix}", rental.label)
+        add("rental", "insurance_statement", f"Insurance statement — {rental.label}{suffix}", rental.label)
         if rental.has_hoa:
-            add("rental", "hoa_statement", f"HOA statement — {rental.label}", rental.label)
+            add("rental", "hoa_statement", f"HOA statement — {rental.label}{suffix}", rental.label)
 
     if profile.has_hsa:
         custodian = profile.hsa_custodian
@@ -64,6 +65,23 @@ def build(profile: TaxProfile) -> list[dict]:
 
     if profile.purchased_vehicle:
         add("other", "vehicle_purchase", "Vehicle purchase agreement / sales tax receipt")
+
+    if profile.has_foreign_accounts:
+        countries = [c.strip() for c in profile.foreign_account_countries if c.strip()]
+        if countries:
+            for country in countries:
+                add(
+                    "other",
+                    "foreign_account_statement",
+                    f"Foreign financial account statement — {country} (Schedule B Part III / FBAR)",
+                    country,
+                )
+        else:
+            add(
+                "other",
+                "foreign_account_statement",
+                "Foreign financial account statement (Schedule B Part III / FBAR)",
+            )
 
     for exchange in profile.crypto_exchanges:
         add("other", "unknown", f"Transaction CSV export — {exchange}", exchange)

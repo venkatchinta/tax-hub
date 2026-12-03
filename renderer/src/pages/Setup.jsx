@@ -18,6 +18,8 @@ const BLANK = {
   has_retirement_distributions: false,
   has_charitable_donations: false,
   purchased_vehicle: false,
+  has_foreign_accounts: false,
+  foreign_account_countries: [],
 };
 
 const FILING_STATUSES = [
@@ -90,7 +92,8 @@ export default function Setup({ year, health, onSaved }) {
         employers: profile.employers.filter((e) => e.name.trim()),
         brokerages: profile.brokerages.filter((b) => b.institution.trim()),
         rentals: profile.rentals.filter((r) => r.label.trim()),
-        crypto_exchanges: profile.crypto_exchanges.filter(Boolean),
+        crypto_exchanges: (profile.crypto_exchanges || []).filter(Boolean),
+        foreign_account_countries: (profile.foreign_account_countries || []).filter(Boolean),
       };
       await api.saveProfile(year, clean);
       onSaved();
@@ -293,7 +296,7 @@ export default function Setup({ year, health, onSaved }) {
                   Remove
                 </Button>
               </div>
-              <div className="mt-2">
+              <div className="mt-2 space-y-2">
                 <Field
                   label="Mortgage servicer"
                   value={rental.mortgage_servicer || ''}
@@ -304,15 +307,47 @@ export default function Setup({ year, health, onSaved }) {
                     set({ rentals: next });
                   }}
                 />
-                <Check
-                  label="Has an HOA"
-                  checked={rental.has_hoa}
-                  onChange={(v) => {
-                    const next = [...profile.rentals];
-                    next[i] = { ...next[i], has_hoa: v };
-                    set({ rentals: next });
-                  }}
-                />
+                <div className="flex flex-wrap gap-x-6">
+                  <Check
+                    label="Has a mortgage (1098)"
+                    checked={rental.has_mortgage ?? true}
+                    onChange={(v) => {
+                      const next = [...profile.rentals];
+                      next[i] = { ...next[i], has_mortgage: v };
+                      set({ rentals: next });
+                    }}
+                  />
+                  <Check
+                    label="Has an HOA"
+                    checked={Boolean(rental.has_hoa)}
+                    onChange={(v) => {
+                      const next = [...profile.rentals];
+                      next[i] = { ...next[i], has_hoa: v };
+                      set({ rentals: next });
+                    }}
+                  />
+                  <Check
+                    label="Foreign property (30-yr ADS depreciation)"
+                    checked={Boolean(rental.is_foreign)}
+                    onChange={(v) => {
+                      const next = [...profile.rentals];
+                      next[i] = { ...next[i], is_foreign: v };
+                      set({ rentals: next });
+                    }}
+                  />
+                </div>
+                {rental.is_foreign && (
+                  <Field
+                    label="Country"
+                    value={rental.country || ''}
+                    placeholder="e.g. Canada, United Kingdom"
+                    onChange={(e) => {
+                      const next = [...profile.rentals];
+                      next[i] = { ...next[i], country: e.target.value };
+                      set({ rentals: next });
+                    }}
+                  />
+                )}
               </div>
             </div>
           ))}
@@ -322,7 +357,7 @@ export default function Setup({ year, health, onSaved }) {
               set({
                 rentals: [
                   ...profile.rentals,
-                  { label: '', has_mortgage: true, mortgage_servicer: '', has_hoa: false },
+                  { label: '', has_mortgage: true, mortgage_servicer: '', has_hoa: false, is_foreign: false, country: '' },
                 ],
               })
             }
@@ -378,6 +413,21 @@ export default function Setup({ year, health, onSaved }) {
             checked={Boolean(profile.purchased_vehicle)}
             onChange={(v) => set({ purchased_vehicle: v })}
           />
+          <Check
+            label="I had foreign financial accounts (Schedule B Part III / FBAR)"
+            checked={Boolean(profile.has_foreign_accounts)}
+            onChange={(v) => set({ has_foreign_accounts: v })}
+          />
+          {profile.has_foreign_accounts && (
+            <Field
+              label="Countries (comma separated)"
+              value={(profile.foreign_account_countries || []).join(', ')}
+              placeholder="e.g. Canada, United Kingdom"
+              onChange={(e) =>
+                set({ foreign_account_countries: e.target.value.split(',').map((s) => s.trim()) })
+              }
+            />
+          )}
         </Section>
       </div>
 

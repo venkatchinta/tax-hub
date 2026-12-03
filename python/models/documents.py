@@ -24,6 +24,7 @@ DOC_TYPES = [
     "insurance_statement",
     "charitable_receipt",
     "vehicle_purchase",
+    "foreign_account_statement",
     "K-1",
     "unknown",
 ]
@@ -48,6 +49,7 @@ CATEGORY_FOR_DOC_TYPE = {
     "1095-A": "other",
     "charitable_receipt": "other",
     "vehicle_purchase": "other",
+    "foreign_account_statement": "other",
     "unknown": "other",
 }
 
@@ -229,6 +231,16 @@ class VehiclePurchase(BaseDoc):
     lienholder: str | None = None
 
 
+class ForeignAccountStatement(BaseDoc):
+    institution_name: str | None = None
+    country: str | None = None
+    account_type: str | None = Field(None, description="bank, brokerage, or other financial account")
+    currency: str | None = None
+    max_value_usd: float | None = Field(None, description="Maximum account value during the year in USD (for FBAR)")
+    year_end_value_usd: float | None = None
+    interest_earned_usd: float | None = None
+
+
 class GenericDocument(BaseDoc):
     summary: str | None = Field(None, description="One-sentence description of the document")
     total_amount: float | None = None
@@ -254,6 +266,7 @@ SCHEMA_FOR_DOC_TYPE: dict[str, type[BaseDoc]] = {
     "insurance_statement": InsuranceStatement,
     "charitable_receipt": CharitableReceipt,
     "vehicle_purchase": VehiclePurchase,
+    "foreign_account_statement": ForeignAccountStatement,
     "unknown": GenericDocument,
 }
 

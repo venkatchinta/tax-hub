@@ -141,7 +141,7 @@ The expense review queue is built for speed:
 ### Tests
 
 ```bash
-npm run test:python             # 177 tests, no Ollama required
+npm run test:python             # 184 tests, no Ollama required
 python scripts/privacy_check.py --mode repo
 ```
 
@@ -188,9 +188,10 @@ Electron main  ──spawns──▶  Python sidecar (FastAPI, 127.0.0.1)
 | Path | What lives there |
 |---|---|
 | `electron/` | Main process, preload bridge, sidecar lifecycle |
-| `renderer/` | React UI — Setup, Dashboard, DocumentReview, RentalExpenses, ScheduleESummary, Crypto, Issues, Package |
+| `renderer/` | React UI — Setup, Dashboard, DocumentReview, RentalExpenses, ScheduleESummary, Crypto, Carryforwards, Issues, Package |
 | `python/server.py` | FastAPI routes |
 | `python/pipeline.py` | Document ingestion: hash → read → classify → extract → validate → file → embed |
+| `python/carryforwards.py` | Deterministic multi-year loss carryforwards & MACRS rental depreciation schedules |
 | `python/extractors/` | PDF text, vision fallback, Ollama extraction, validators |
 | `python/embeddings/` | sqlite-vec semantic search, duplicate detection, similarity assist |
 | `python/csv_import.py` | Bank/card CSV parsing, column detection, vendor cleaning, dedupe keys |
@@ -236,9 +237,10 @@ here under canonical names, never copied into an opaque app directory.
    password-protected PDFs — passwords are never logged or persisted). Under 50
    characters means it's a scan, so pages render at 200dpi and go to the vision
    model instead.
-3. **Classify** — Llama 3.2 picks one of 19 known form types (including `1099-R`,
-   `1099-DA`, `charitable_receipt`, `vehicle_purchase`, expanded `W-2` Box 12,
-   and expanded `K-1`), or `unknown`.
+3. **Classify** — Llama 3.2 picks one of 20 known form types (including `1099-R`,
+   `1099-DA`, `charitable_receipt`, `vehicle_purchase`,
+   `foreign_account_statement`, expanded `W-2` Box 12, and expanded `K-1`), or
+   `unknown`.
 4. **Route** — the form type selects a Pydantic schema.
 5. **Extract** — Qwen2.5 fills that schema in JSON mode, with one stricter retry.
 6. **Validate** — deterministic checks only: Box 4 against 6.2% of Box 3,
@@ -267,7 +269,10 @@ Three tiers run in order, cheapest and most certain first:
    the review flag; between 0.50 and 0.85 the category is applied but still
    flagged; below 0.50 it becomes `unclear_needs_review`.
 
-`depreciation` is never assigned automatically — it is computed outside this app.
+`depreciation` is never assigned automatically from bank CSV rows — track
+depreciable buildings, capital improvements, and appliances on the Schedule E
+Depreciation tab (straight-line MACRS 27.5-yr U.S. residential, 30-yr ADS
+foreign residential, 5-yr / 15-yr personal property) with year-over-year rollover.
 When you correct a category, the app offers to turn that correction into a rule
 and tells you how many existing transactions it would affect. It never creates
 the rule on its own.
@@ -480,6 +485,17 @@ why the summary and your bank statements can differ and still both be right.
 | POST | `/years/{year}/package?export_anyway=` | Build it; refused while blockers are open |
 | GET | `/years/{year}/packages` | Every package generated, with its manifest |
 | GET | `/packages/{id}/files/{name}` | Download one file from a package |
+
+### Carryforwards & Depreciation
+
+| Method | Path | |
+|---|---|---|
+| GET/POST | `/years/{year}/carryforwards` | List or upsert Form 8582 / 8995 / Schedule D / charitable carryforwards |
+| DELETE | `/carryforwards/{id}` | Delete a carryforward entry |
+| POST | `/years/{year}/carryforwards/rollover` | Idempotently roll positive balances forward from `year - 1` |
+| GET/POST | `/years/{year}/depreciation` | List or add depreciable rental assets (MACRS straight-line Line 18) |
+| DELETE | `/depreciation/{id}` | Delete a depreciation asset |
+| POST | `/years/{year}/depreciation/rollover` | Roll active assets with remaining basis forward from `year - 1` |
 
 ---
 

@@ -12,6 +12,7 @@ Severity means:
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass, field
 
@@ -21,6 +22,31 @@ from models import schedule_e
 # Relative change that counts as worth mentioning.
 YOY_THRESHOLD = 0.30
 YOY_ABSOLUTE_FLOOR = 500.0   # ignore big percentage swings on trivial amounts
+
+# IRS annual statutory thresholds (keyed by tax year, falling back to nearest year).
+SS_WAGE_BASE = {
+    2023: 160_200.0,
+    2024: 168_600.0,
+    2025: 176_100.0,
+    2026: 184_500.0,
+}
+
+# (self-only limit, family limit); catch-up is +$1,000 per age-55+ spouse.
+HSA_LIMITS = {
+    2023: (3_850.0, 7_750.0),
+    2024: (4_150.0, 8_300.0),
+    2025: (4_300.0, 8_550.0),
+    2026: (4_400.0, 8_750.0),
+}
+
+# Form 8959 (Additional Medicare Tax 0.9%) and Form 8960 (NIIT 3.8%) statutory thresholds.
+MEDICARE_NIIT_THRESHOLDS = {
+    "married_filing_jointly": 250_000.0,
+    "qualifying_surviving_spouse": 250_000.0,
+    "married_filing_separately": 125_000.0,
+    "single": 200_000.0,
+    "head_of_household": 200_000.0,
+}
 
 REGISTRY: list = []
 
@@ -60,6 +86,91 @@ def _money(value: float) -> str:
 
 def _pct(current: float, prior: float) -> float:
     return (current - prior) / abs(prior) if prior else 0.0
+
+
+def _num(fields: dict, key: str) -> float:
+    val = fields.get(key)
+    return float(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else 0.0
+
+
+def _nearest_year_value(table: dict[int, object], tax_year: int):
+    if tax_year in table:
+        return table[tax_year]
+    years = sorted(table)
+    return table[years[0]] if tax_year < years[0] else table[years[-1]]
+
+
+def _load_profile(conn: sqlite3.Connection, tax_year: int) -> dict:
+    row = conn.execute(
+        "SELECT profile_json FROM tax_years WHERE year = ?", (tax_year,)
+    ).fetchone()
+    if not row:
+        return {}
+    try:
+        return json.loads(row["profile_json"])
+    except (TypeError, ValueError):
+        return {}
+
+
+def _verified_docs(
+    conn: sqlite3.Connection,
+    tax_year: int,
+    doc_types: tuple[str, ...] | None = None,
+) -> list[dict]:
+    sql = (
+        "SELECT id, doc_type, source, original_filename, extracted_json "
+        "FROM documents WHERE tax_year = ? AND status = 'verified'"
+    )
+    params: list = [tax_year]
+    if doc_types:
+        marks = ",".join("?" for _ in doc_types)
+        sql += f" AND doc_type IN ({marks})"
+        params.extend(doc_types)
+    sql += " ORDER BY id"
+
+    docs: list[dict] = []
+    for row in conn.execute(sql, params):
+        try:
+            fields = json.loads(row["extracted_json"] or "{}")
+        except (TypeError, ValueError):
+            fields = {}
+        docs.append({
+            "id": row["id"],
+            "doc_type": row["doc_type"],
+            "source": row["source"],
+            "original_filename": row["original_filename"],
+            "fields": fields if isinstance(fields, dict) else {},
+        })
+    return docs
+
+
+def _extract_year(raw: object) -> int | None:
+    """Parse a 4-digit calendar year from ISO or US date strings (e.g. 2026-01-15, 01/15/2026)."""
+    if not raw or not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    m = re.match(r"^(\d{4})[-/]\d{1,2}[-/]\d{1,2}", text)
+    if m:
+        return int(m.group(1))
+    m = re.match(r"^\d{1,2}[-/]\d{1,2}[-/](\d{4})$", text)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def _box7_codes(raw: object) -> set[str]:
+    """Normalize Form 1099-R Box 7 distribution code strings like 'P', 'P8', '1B', 'P, 8'."""
+    if not raw or not isinstance(raw, str):
+        return set()
+    codes: set[str] = set()
+    for token in re.split(r"[\s,;/]+", raw.strip().upper()):
+        if not token:
+            continue
+        if len(token) <= 2 and token.isalnum():
+            codes.update(token)
+        else:
+            codes.add(token)
+    return codes
 
 
 # =======================================================================
@@ -283,25 +394,319 @@ def duplicate_documents(ctx: Context):
 
 @evaluator
 def hsa_contributions_over_limit(ctx: Context):
-    """5498-SA above the statutory family limit is worth a second look."""
-    for doc in ctx.current.get("documents", []):
-        if doc["doc_type"] != "5498-SA":
+    """Combined 5498-SA and W-2 Box 12 Code W check against annual IRS HSA limits."""
+    profile = _load_profile(ctx.conn, ctx.tax_year)
+    filing_status = profile.get("filing_status") or "married_filing_jointly"
+    self_only, family = _nearest_year_value(HSA_LIMITS, ctx.tax_year)
+    # Allow age-55+ catch-up headroom (+$1,000 single; +$2,000 if both spouses 55+).
+    if filing_status == "single":
+        max_limit = self_only + 1_000.0
+        plan_label = "self-only"
+    else:
+        max_limit = family + 2_000.0
+        plan_label = "family"
+
+    docs_5498 = _verified_docs(ctx.conn, ctx.tax_year, ("5498-SA",))
+    docs_w2 = _verified_docs(ctx.conn, ctx.tax_year, ("W-2",))
+
+    total_5498 = round(sum(_num(d["fields"], "total_contributions_box3") for d in docs_5498), 2)
+    total_w2_code_w = round(sum(_num(d["fields"], "box12_w_employer_hsa") for d in docs_w2), 2)
+
+    # 5498-SA Box 3 already includes employer + payroll Box 12 Code W, so do not double-add.
+    effective_total = max(total_5498, total_w2_code_w)
+    anchor = (docs_5498[0] if total_5498 >= total_w2_code_w and docs_5498 else (docs_w2[0] if docs_w2 else None))
+
+    if effective_total > max_limit and anchor is not None:
+        yield Finding(
+            code="hsa_over_limit",
+            severity="warning",
+            category="consistency",
+            title=f"HSA contributions of {_money(effective_total)} exceed the {ctx.tax_year} limit",
+            detail=(
+                f"Combined HSA contributions ({_money(effective_total)}) exceed the {ctx.tax_year} "
+                f"{plan_label} statutory maximum including catch-up ({_money(max_limit)}). "
+                "Excess HSA contributions are subject to a 6% annual excise tax unless withdrawn "
+                "before the filing deadline."
+            ),
+            suggested_action=(
+                "Verify Form 5498-SA Box 3 and W-2 Box 12 Code W, and confirm whether family HDHP "
+                "coverage or catch-up eligibility applies on Form 8889."
+            ),
+            entity_type="document",
+            entity_id=anchor["id"],
+            key=f"hsa:{ctx.tax_year}",
+        )
+
+    if docs_5498 and total_w2_code_w > total_5498 + 1.0:
+        yield Finding(
+            code="hsa_w2_5498_mismatch",
+            severity="warning",
+            category="consistency",
+            title=(
+                f"W-2 HSA contributions ({_money(total_w2_code_w)}) exceed Form 5498-SA "
+                f"({_money(total_5498)})"
+            ),
+            detail=(
+                "Form 5498-SA Box 3 should include all employer and payroll-deducted HSA "
+                "contributions reported in W-2 Box 12 Code W. A lower 5498-SA total often means "
+                "a second HSA custodian statement is missing or some payroll deferrals posted in "
+                "an adjacent year."
+            ),
+            suggested_action="Reconcile W-2 Box 12 Code W against all 5498-SA forms for Form 8889.",
+            entity_type="document",
+            entity_id=docs_5498[0]["id"],
+            key=f"hsa_mismatch:{ctx.tax_year}",
+        )
+
+
+@evaluator
+def excess_social_security_tax(ctx: Context):
+    """Detect Social Security tax withheld above the annual IRS wage base across W-2s."""
+    w2s = _verified_docs(ctx.conn, ctx.tax_year, ("W-2",))
+    if not w2s:
+        return
+
+    wage_base = _nearest_year_value(SS_WAGE_BASE, ctx.tax_year)
+    max_ss_tax = round(wage_base * 0.062, 2)
+    total_ss_tax = round(sum(_num(d["fields"], "social_security_tax_box4") for d in w2s), 2)
+
+    if total_ss_tax <= max_ss_tax + 1.0:
+        return
+
+    excess = round(total_ss_tax - max_ss_tax, 2)
+    if len(w2s) >= 2:
+        yield Finding(
+            code="excess_social_security_tax",
+            severity="warning",
+            category="consistency",
+            title=f"Excess Social Security tax withheld: {_money(excess)} credit (Schedule 3 Line 11)",
+            detail=(
+                f"Across {len(w2s)} verified W-2s, Box 4 Social Security tax totals "
+                f"{_money(total_ss_tax)}, which is {_money(excess)} above the {ctx.tax_year} "
+                f"statutory cap of {_money(max_ss_tax)} (6.2% of {_money(wage_base)}). When "
+                "working for two or more employers, the excess is refundable on Schedule 3 Line 11."
+            ),
+            suggested_action=(
+                "Confirm each W-2 Box 4 figure and claim the excess as a credit on Schedule 3 Line 11 "
+                "(Note: on a joint return, the cap applies per spouse individually)."
+            ),
+            key=f"excess_ss:{ctx.tax_year}",
+        )
+    else:
+        yield Finding(
+            code="excess_social_security_tax",
+            severity="warning",
+            category="consistency",
+            title=f"Single W-2 over-withheld Social Security tax by {_money(excess)}",
+            detail=(
+                f"Box 4 Social Security tax ({_money(total_ss_tax)}) exceeds the {ctx.tax_year} "
+                f"cap of {_money(max_ss_tax)} on a single employer's W-2. Excess withholding from "
+                "one employer cannot be claimed on Schedule 3 Line 11."
+            ),
+            suggested_action=(
+                "Verify Box 4 against the source W-2; if accurate, request a refund and corrected "
+                "Form W-2c from the employer (or file Form 843 if they refuse)."
+            ),
+            entity_type="document",
+            entity_id=w2s[0]["id"],
+            key=f"excess_ss:{ctx.tax_year}",
+        )
+
+
+@evaluator
+def additional_medicare_and_niit(ctx: Context):
+    """Alert when wages or estimated income cross Form 8959 (0.9%) or Form 8960 (3.8%) thresholds."""
+    profile = _load_profile(ctx.conn, ctx.tax_year)
+    filing_status = profile.get("filing_status") or "married_filing_jointly"
+    threshold = MEDICARE_NIIT_THRESHOLDS.get(filing_status, 250_000.0)
+
+    docs = _verified_docs(ctx.conn, ctx.tax_year)
+    if not docs:
+        return
+
+    w2s = [d for d in docs if d["doc_type"] == "W-2"]
+    w2_medicare_wages = [
+        _num(d["fields"], "medicare_wages_box5") or _num(d["fields"], "wages_box1")
+        for d in w2s
+    ]
+    total_medicare_wages = round(sum(w2_medicare_wages), 2)
+
+    if total_medicare_wages > threshold:
+        excess = round(total_medicare_wages - threshold, 2)
+        est_tax = round(excess * 0.009, 2)
+        split_note = ""
+        if len(w2s) >= 2 and all(w <= 200_000.0 for w in w2_medicare_wages):
+            split_note = (
+                " Because no single W-2 exceeded $200,000, employers likely did not withhold the "
+                "extra 0.9% — expect a balance due on Form 8959."
+            )
+        yield Finding(
+            code="additional_medicare_tax",
+            severity="warning",
+            category="consistency",
+            title=f"Additional Medicare Tax (Form 8959) applies: ~{_money(est_tax)}",
+            detail=(
+                f"Combined Medicare wages of {_money(total_medicare_wages)} exceed the "
+                f"{_money(threshold)} threshold for {filing_status.replace('_', ' ')} by "
+                f"{_money(excess)} (0.9% Additional Medicare Tax ≈ {_money(est_tax)}).{split_note}"
+            ),
+            suggested_action="Ensure Form 8959 is included and compare Box 6 Medicare tax withheld.",
+            key=f"addl_medicare:{ctx.tax_year}",
+        )
+
+    # Estimate Net Investment Income (Form 8960) and visible gross income.
+    investment_income = 0.0
+    ordinary_income = sum(_num(d["fields"], "wages_box1") for d in w2s)
+
+    for d in docs:
+        dt = d["doc_type"]
+        f = d["fields"]
+        if dt == "1099-INT":
+            investment_income += _num(f, "interest_income_box1")
+        elif dt == "1099-DIV":
+            investment_income += _num(f, "total_ordinary_dividends_box1a")
+            investment_income += _num(f, "total_capital_gain_dist_box2a")
+        elif dt in ("1099-B", "1099-DA"):
+            for p_key, b_key in (
+                ("short_term_proceeds", "short_term_cost_basis"),
+                ("long_term_proceeds", "long_term_cost_basis"),
+            ):
+                p, b = f.get(p_key), f.get(b_key)
+                if isinstance(p, (int, float)) and isinstance(b, (int, float)):
+                    investment_income += p - b
+        elif dt == "1099-NEC":
+            ordinary_income += _num(f, "nonemployee_compensation_box1")
+        elif dt == "1099-MISC":
+            ordinary_income += _num(f, "rents_box1") + _num(f, "other_income_box3")
+        elif dt == "1099-R":
+            taxable = f.get("taxable_amount_box2a")
+            ordinary_income += float(taxable) if isinstance(taxable, (int, float)) else _num(f, "gross_distribution_box1")
+        elif dt == "K-1":
+            ordinary_income += max(0.0, _num(f, "ordinary_business_income"))
+            investment_income += _num(f, "interest_income") + _num(f, "dividend_income")
+            investment_income += max(0.0, _num(f, "rental_real_estate_income"))
+
+    crypto = ctx.current.get("crypto", {})
+    crypto_net_gain = (
+        crypto.get("short_term", {}).get("gain", 0.0)
+        + crypto.get("long_term", {}).get("gain", 0.0)
+    )
+    if crypto_net_gain > 0:
+        investment_income += crypto_net_gain
+    ordinary_income += crypto.get("income_total", 0.0)
+
+    investment_income = round(max(0.0, investment_income), 2)
+    estimated_magi = round(ordinary_income + investment_income, 2)
+
+    if estimated_magi > threshold and investment_income > 0:
+        niit_base = round(min(investment_income, estimated_magi - threshold), 2)
+        est_niit = round(niit_base * 0.038, 2)
+        yield Finding(
+            code="niit_threshold",
+            severity="warning",
+            category="consistency",
+            title=f"Net Investment Income Tax (Form 8960) likely applies: ~{_money(est_niit)}",
+            detail=(
+                f"Estimated income ({_money(estimated_magi)}) exceeds the {_money(threshold)} "
+                f"NIIT threshold with {_money(investment_income)} in net investment income "
+                f"(3.8% on {_money(niit_base)} ≈ {_money(est_niit)})."
+            ),
+            suggested_action=(
+                "Include Form 8960 when filing and confirm whether pre-tax deductions (401(k), HSA) "
+                "or capital losses reduce final MAGI or net investment income."
+            ),
+            key=f"niit:{ctx.tax_year}",
+        )
+
+
+@evaluator
+def payment_date_outside_tax_year(ctx: Context):
+    """Cash-basis check: property tax, charitable, and vehicle purchase dates must match tax_year."""
+    checks = (
+        ("property_tax_statement", "payment_date", "Property tax payment"),
+        ("charitable_receipt", "donation_date", "Charitable donation"),
+        ("vehicle_purchase", "purchase_date", "Vehicle purchase"),
+    )
+    docs = _verified_docs(ctx.conn, ctx.tax_year, tuple(c[0] for c in checks))
+    field_by_type = {dt: (field_key, label) for dt, field_key, label in checks}
+
+    for doc in docs:
+        field_key, label = field_by_type[doc["doc_type"]]
+        raw_date = doc["fields"].get(field_key)
+        paid_year = _extract_year(raw_date)
+        if paid_year is None or paid_year == ctx.tax_year:
             continue
-        total = doc["fields"].get("total_contributions_box3")
-        if isinstance(total, (int, float)) and total > 10_300:
+
+        yield Finding(
+            code="payment_date_wrong_year",
+            severity="warning",
+            category="consistency",
+            title=f"{label} date ({raw_date}) falls in {paid_year}, not {ctx.tax_year}",
+            detail=(
+                f"{doc['original_filename']} shows a {field_key.replace('_', ' ')} of {raw_date}. "
+                f"Under IRS cash-basis rules, payments are generally deductible only in the "
+                f"calendar year actually paid ({paid_year}), not {ctx.tax_year}."
+            ),
+            suggested_action=(
+                f"Confirm the actual payment date. If paid in {paid_year}, move this document to "
+                f"your {paid_year} tax year instead of claiming it in {ctx.tax_year}."
+            ),
+            entity_type="document",
+            entity_id=doc["id"],
+            key=f"payment_year:{doc['id']}",
+        )
+
+
+@evaluator
+def form_1099r_distribution_codes(ctx: Context):
+    """Flag Form 1099-R Box 7 codes that affect prior-year returns (Code P) or penalties (Code 1)."""
+    docs = _verified_docs(ctx.conn, ctx.tax_year, ("1099-R",))
+    for doc in docs:
+        raw_code = doc["fields"].get("distribution_codes_box7")
+        codes = _box7_codes(raw_code)
+        if not codes:
+            continue
+
+        issuer = f" from {doc['source']}" if doc.get("source") else ""
+        if "P" in codes:
             yield Finding(
-                code="hsa_over_limit",
+                code="form_1099r_code_p",
                 severity="warning",
                 category="consistency",
-                title=f"HSA contributions of {_money(total)} look high",
+                title=f"1099-R Box 7 Code P{issuer} is taxable in {ctx.tax_year - 1}",
                 detail=(
-                    "This exceeds the usual family contribution limit including catch-up. "
-                    "An excess contribution is taxable if it is not withdrawn."
+                    f"Box 7 code '{raw_code}' includes Code P (excess contribution/deferral plus "
+                    f"earnings taxable in the prior year). Even though this form was issued for "
+                    f"{ctx.tax_year}, the taxable earnings generally belong on your {ctx.tax_year - 1} "
+                    "return."
                 ),
-                suggested_action="Verify box 3 against the form, then check with your custodian.",
+                suggested_action=(
+                    f"Verify whether those earnings were already reported on your {ctx.tax_year - 1} "
+                    f"return; if not, you may need to amend {ctx.tax_year - 1} (Form 1040-X)."
+                ),
                 entity_type="document",
                 entity_id=doc["id"],
-                key=f"hsa:{doc['id']}",
+                key=f"1099r_code_p:{doc['id']}",
+            )
+
+        taxable = _num(doc["fields"], "taxable_amount_box2a") or _num(doc["fields"], "gross_distribution_box1")
+        if "1" in codes and taxable > 0:
+            yield Finding(
+                code="form_1099r_early_distribution",
+                severity="warning",
+                category="consistency",
+                title=f"1099-R Box 7 Code 1{issuer}: early distribution ({_money(taxable)})",
+                detail=(
+                    f"Box 7 code '{raw_code}' indicates an early retirement distribution with no "
+                    "known exception. This typically triggers a 10% additional tax on Form 5329 "
+                    "unless an IRS exception or timely 60-day rollover applies."
+                ),
+                suggested_action=(
+                    "Confirm whether a rollover or Form 5329 penalty exception applies before filing."
+                ),
+                entity_type="document",
+                entity_id=doc["id"],
+                key=f"1099r_code_1:{doc['id']}",
             )
 
 

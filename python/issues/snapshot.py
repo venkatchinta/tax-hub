@@ -25,13 +25,18 @@ TRACKED_FIELDS = {
                  "total_capital_gain_dist_box2a"],
     "1099-B": ["short_term_proceeds", "long_term_proceeds",
                "short_term_cost_basis", "long_term_cost_basis"],
+    "1099-DA": ["short_term_proceeds", "long_term_proceeds",
+                "short_term_cost_basis", "long_term_cost_basis"],
     "1099-NEC": ["nonemployee_compensation_box1"],
+    "1099-R": ["gross_distribution_box1", "taxable_amount_box2a"],
+    "K-1": ["ordinary_business_income", "rental_real_estate_income", "qbi_income_box20_z"],
     "5498-SA": ["total_contributions_box3", "fair_market_value_box5"],
     "1099-SA": ["gross_distribution_box1"],
     "1098-E": ["student_loan_interest_box1"],
     "property_tax_statement": ["total_tax_paid"],
     "insurance_statement": ["total_premium_paid"],
     "hoa_statement": ["total_paid"],
+    "charitable_receipt": ["donation_amount"],
 }
 
 

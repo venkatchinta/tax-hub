@@ -122,6 +122,13 @@ def detect_format(headers: list[str]) -> str:
         return "kraken"
     if "specification" in normalized or ("usdamountusd" in normalized and "type" in normalized):
         return "gemini"
+    if (
+        {"transactionkind", "nativeamountinusd"} <= normalized
+        or {"timestamputc", "transactiondescription", "currency", "amount", "nativeamount"} <= normalized
+    ):
+        return "crypto_com"
+    if {"activitydate", "transcode", "instrument"} <= normalized:
+        return "robinhood"
     if {"date", "type", "asset", "quantity"} <= normalized:
         return "generic"
     raise CryptoParseError(
@@ -321,6 +328,218 @@ def parse_etherscan(rows: list[dict]) -> list[dict]:
     return events
 
 
+# ---- Crypto.com --------------------------------------------------------
+
+# Internal wallet/staking vault shuffles inside the same Crypto.com account
+# are neither disposals nor external transfers.
+CRYPTO_COM_INTERNAL_KINDS = {
+    "crypto_earn_program_created",
+    "crypto_earn_program_withdraw",
+    "lockup_lock",
+    "lockup_unlock",
+    "lockup_upgrade",
+    "supercharger_deposit",
+    "supercharger_withdrawal",
+    "viban_card_top_up",
+}
+
+
+def parse_crypto_com(rows: list[dict]) -> list[dict]:
+    """Crypto.com App transaction history CSV export."""
+    events = []
+    for row in rows:
+        get = lambda *names: _first(row, names)  # noqa: E731
+
+        occurred = _ts(get("timestamp (utc)", "timestamp", "time"))
+        raw_kind = (get("transaction kind", "kind") or "").lower().strip()
+        desc = (get("transaction description", "description") or "").strip()
+        currency = (get("currency") or "").upper().strip()
+        amount = _num(get("amount"))
+        to_currency = (get("to currency") or "").upper().strip() or None
+        to_amount = _num(get("to amount"))
+        native_currency = (get("native currency") or "USD").upper().strip()
+        native_usd = _num(get("native amount (in usd)"))
+        if native_usd is None and native_currency == "USD":
+            native_usd = _num(get("native amount"))
+        tx_hash = get("transaction hash", "tx hash")
+
+        if not occurred or not currency or amount is None:
+            continue
+        if raw_kind in CRYPTO_COM_INTERNAL_KINDS:
+            continue
+
+        asset = currency
+        quantity = abs(amount)
+        counter_asset, counter_quantity, income_kind = None, None, None
+        usd = abs(native_usd) if native_usd is not None else None
+
+        if raw_kind in ("viban_deposit", "fiat_deposit"):
+            kind = "fiat_deposit"
+        elif raw_kind in ("viban_withdrawal", "fiat_withdrawal"):
+            kind = "fiat_withdrawal"
+        elif raw_kind in ("crypto_earn_interest_paid", "earn_interest"):
+            kind, income_kind = "income", "interest"
+        elif raw_kind in (
+            "mco_stake_reward",
+            "staking_reward",
+            "supercharger_reward_to_app_credited",
+            "finance.dpos.staking.reward",
+        ):
+            kind, income_kind = "income", "staking"
+        elif raw_kind in (
+            "referral_bonus",
+            "referral_gift",
+            "airdrop",
+            "campaign_reward",
+            "rewards_platform_deposit_credited",
+        ):
+            kind, income_kind = "income", "airdrop"
+        elif raw_kind in ("referral_card_cashback", "reimbursement"):
+            # Purchase rebates establish cost basis at FMV without overstating ordinary income.
+            kind = "buy"
+        elif raw_kind in ("crypto_purchase", "recurring_buy_order", "viban_purchase", "crypto_viban_purchase"):
+            kind = "buy"
+            if currency in TRUE_FIAT and to_currency and to_amount is not None:
+                asset, quantity = to_currency, abs(to_amount)
+        elif raw_kind in ("crypto_viban_exchange", "crypto_sale", "crypto_to_fiat"):
+            kind = "sell"
+            if currency in TRUE_FIAT and to_currency and to_amount is not None:
+                asset, quantity = to_currency, abs(to_amount)
+        elif raw_kind in ("crypto_exchange", "crypto_swap") or (
+            to_currency and currency not in TRUE_FIAT and to_currency not in TRUE_FIAT and to_amount is not None
+        ):
+            if to_currency and to_currency not in TRUE_FIAT and to_amount is not None:
+                kind = "trade"
+                counter_asset = to_currency
+                counter_quantity = abs(to_amount)
+            elif to_currency in TRUE_FIAT:
+                kind = "sell"
+            else:
+                kind = "buy" if amount > 0 else "sell"
+        elif raw_kind in ("crypto_payment", "card_top_up") and currency not in TRUE_FIAT:
+            kind = "spend"
+        elif raw_kind == "crypto_deposit":
+            kind = "transfer_in"
+        elif raw_kind == "crypto_withdrawal":
+            kind = "transfer_out"
+        elif raw_kind == "crypto_transfer":
+            kind = "transfer_in" if amount > 0 else "transfer_out"
+        else:
+            inferred_income = _income_kind(raw_kind) or _income_kind(desc)
+            if inferred_income:
+                kind, income_kind = "income", inferred_income
+            else:
+                kind = "unknown"
+
+        events.append(_event(
+            occurred_at=occurred,
+            kind=kind,
+            asset=asset,
+            quantity=quantity,
+            usd_value=usd,
+            fee_usd=0.0,
+            counter_asset=counter_asset,
+            counter_quantity=counter_quantity,
+            income_kind=income_kind,
+            external_id=tx_hash,
+        ))
+    return events
+
+
+# ---- Robinhood ---------------------------------------------------------
+
+def parse_robinhood(rows: list[dict]) -> list[dict]:
+    """Robinhood Account Activity CSV export (crypto trades, transfers, staking, ACH)."""
+    events = []
+    for row in rows:
+        get = lambda *names: _first(row, names)  # noqa: E731
+
+        occurred = _ts(get("activity date", "process date", "settle date"))
+        if not occurred:
+            continue  # skips blank rows and trailing Robinhood disclaimer lines
+
+        code = (get("trans code", "transaction code") or "").strip()
+        code_upper = code.upper()
+        desc = (get("description") or "").strip()
+        instrument = (get("instrument") or "").upper().strip()
+        quantity = _num(get("quantity"))
+        price = _num(get("price"))
+        amount = _num(get("amount"))
+
+        income_kind = None
+        if code_upper in ("ACH", "RTP", "WIRE", "XENT"):
+            if amount is None or amount == 0:
+                continue
+            kind = "fiat_deposit" if amount > 0 else "fiat_withdrawal"
+            asset = "USD"
+            qty = abs(amount)
+            usd = abs(amount)
+        elif code_upper in ("BUY", "BTO"):
+            if not instrument or quantity is None:
+                continue
+            kind, asset, qty = "buy", instrument, abs(quantity)
+            usd = abs(amount) if amount is not None else (
+                round(qty * abs(price), 2) if price is not None else None
+            )
+        elif code_upper in ("SELL", "STC"):
+            if not instrument or quantity is None:
+                continue
+            kind, asset, qty = "sell", instrument, abs(quantity)
+            usd = abs(amount) if amount is not None else (
+                round(qty * abs(price), 2) if price is not None else None
+            )
+        elif code_upper in ("CDEP", "REC", "RECEIVE", "CRYPTO TRANSFER IN"):
+            if not instrument or quantity is None:
+                continue
+            kind, asset, qty = "transfer_in", instrument, abs(quantity)
+            usd = abs(amount) if amount is not None else (
+                round(qty * abs(price), 2) if price is not None else None
+            )
+        elif code_upper in ("CWTH", "SENT", "SEND", "CRYPTO TRANSFER OUT"):
+            if not instrument or quantity is None:
+                continue
+            kind, asset, qty = "transfer_out", instrument, abs(quantity)
+            usd = abs(amount) if amount is not None else (
+                round(qty * abs(price), 2) if price is not None else None
+            )
+        elif code_upper in ("STAK", "STAKING", "REWARD", "INT", "CDIV", "DIV") or _income_kind(desc):
+            inferred = _income_kind(code) or _income_kind(desc)
+            if code_upper == "INT":
+                income_kind = "interest"
+            elif code_upper in ("STAK", "STAKING", "REWARD"):
+                income_kind = "staking"
+            else:
+                income_kind = inferred or "interest"
+            kind = "income"
+            asset = instrument or "USD"
+            if quantity is not None and quantity != 0:
+                qty = abs(quantity)
+            elif amount is not None and amount != 0:
+                qty = abs(amount)
+            else:
+                continue
+            usd = abs(amount) if amount is not None else (
+                round(qty * abs(price), 2) if price is not None else None
+            )
+        else:
+            if not instrument or quantity is None:
+                continue
+            kind, asset, qty = "unknown", instrument, abs(quantity)
+            usd = abs(amount) if amount is not None else None
+
+        events.append(_event(
+            occurred_at=occurred,
+            kind=kind,
+            asset=asset,
+            quantity=qty,
+            usd_value=usd,
+            fee_usd=0.0,
+            income_kind=income_kind,
+            external_id=None,
+        ))
+    return events
+
+
 # ---- Generic -----------------------------------------------------------
 
 def parse_generic(rows: list[dict]) -> list[dict]:
@@ -359,6 +578,8 @@ PARSERS = {
     "kraken": parse_kraken,
     "gemini": parse_gemini,
     "etherscan": parse_etherscan,
+    "crypto_com": parse_crypto_com,
+    "robinhood": parse_robinhood,
     "generic": parse_generic,
 }
 

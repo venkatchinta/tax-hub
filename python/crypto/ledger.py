@@ -203,14 +203,26 @@ def match_transfers(conn: sqlite3.Connection, tax_year: int) -> int:
                 continue  # a transfer to itself is not a transfer
 
             in_time = datetime.fromisoformat(incoming["occurred_at"])
-            if not (timedelta(0) <= in_time - out_time <= timedelta(hours=TRANSFER_WINDOW_HOURS)):
+            delta = in_time - out_time
+            # Date-only exports (such as Robinhood Activity CSV) record 00:00:00 UTC,
+            # so a same-day deposit can appear earlier than an exact-timestamp withdrawal.
+            same_day_date_only = (
+                in_time.hour == 0
+                and in_time.minute == 0
+                and in_time.second == 0
+                and in_time.date() == out_time.date()
+            )
+            if not (
+                same_day_date_only
+                or timedelta(0) <= delta <= timedelta(hours=TRANSFER_WINDOW_HOURS)
+            ):
                 continue
 
             larger = max(out["quantity"], incoming["quantity"])
             if larger and abs(out["quantity"] - incoming["quantity"]) / larger > QUANTITY_TOLERANCE:
                 continue
 
-            gap = (in_time - out_time).total_seconds()
+            gap = abs(delta.total_seconds())
             if best_gap is None or gap < best_gap:
                 best, best_gap = incoming, gap
 

@@ -11,7 +11,7 @@ import math
 import sqlite3
 
 import ollama_client as ollama
-from db.connection import EMBED_DIM, vec_available
+from db.connection import get_embed_dim, reset_vector_space, vec_available
 
 log = logging.getLogger(__name__)
 
@@ -45,9 +45,16 @@ class EmbeddingService:
         vec = ollama.embed(text[:MAX_EMBED_CHARS])
         if vec is None:
             return None
-        if len(vec) != EMBED_DIM:
-            log.warning("embedding dim %s != expected %s; discarding", len(vec), EMBED_DIM)
-            return None
+        expected_dim = get_embed_dim(self.conn)
+        if len(vec) != expected_dim:
+            has_docs = self.conn.execute("SELECT COUNT(*) c FROM document_embeddings_meta").fetchone()["c"]
+            has_txns = self.conn.execute("SELECT COUNT(*) c FROM transaction_embeddings_meta").fetchone()["c"]
+            if has_docs == 0 and has_txns == 0:
+                log.info("adapting empty vector space from dim %s -> %s", expected_dim, len(vec))
+                reset_vector_space(self.conn, dim=len(vec))
+            else:
+                log.warning("embedding dim %s != expected %s; discarding", len(vec), expected_dim)
+                return None
         return _normalize(vec)
 
     # ---- documents ----------------------------------------------------
@@ -78,12 +85,13 @@ class EmbeddingService:
             "INSERT INTO vec_documents(document_id, embedding) VALUES (?, ?)",
             (document_id, _serialize(vec)),
         )
+        embed_model_name = ollama.active_model("embed") or ollama.MODEL_EMBED
         self.conn.execute(
             "INSERT INTO document_embeddings_meta(document_id, model, source_text, text_hash) "
             "VALUES (?,?,?,?) ON CONFLICT(document_id) DO UPDATE SET "
             "model=excluded.model, source_text=excluded.source_text, "
             "text_hash=excluded.text_hash, created_at=datetime('now')",
-            (document_id, ollama.MODEL_EMBED, text, text_hash),
+            (document_id, embed_model_name, text, text_hash),
         )
         self.conn.commit()
         return True
@@ -162,12 +170,13 @@ class EmbeddingService:
             "INSERT INTO vec_transactions(transaction_id, embedding) VALUES (?, ?)",
             (transaction_id, _serialize(vec)),
         )
+        embed_model_name = ollama.active_model("embed") or ollama.MODEL_EMBED
         self.conn.execute(
             "INSERT INTO transaction_embeddings_meta(transaction_id, model, source_text, text_hash) "
             "VALUES (?,?,?,?) ON CONFLICT(transaction_id) DO UPDATE SET "
             "model=excluded.model, source_text=excluded.source_text, "
             "text_hash=excluded.text_hash, created_at=datetime('now')",
-            (transaction_id, ollama.MODEL_EMBED, text, text_hash),
+            (transaction_id, embed_model_name, text, text_hash),
         )
         self.conn.commit()
         return True

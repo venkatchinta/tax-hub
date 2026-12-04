@@ -72,7 +72,7 @@ function Section({ n, title, description, children }) {
   );
 }
 
-export default function Setup({ year, health, onSaved }) {
+export default function Setup({ year, health, onSaved, onOpenModelSettings }) {
   const [profile, setProfile] = useState(BLANK);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
@@ -104,31 +104,64 @@ export default function Setup({ year, health, onSaved }) {
     }
   };
 
-  const missing = health?.ollama?.models_missing || [];
+  const llmStatus = health?.llm || health?.ollama;
+  const missing = llmStatus?.models_missing || [];
+  const isOllama = (health?.llm?.provider || 'ollama') === 'ollama';
 
   return (
     <div className="mx-auto max-w-3xl px-8 py-10">
-      <header className="mb-8">
-        <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-ink/45">
-          Tax year {year}
-        </p>
-        <h1 className="mt-1 text-[28px] font-medium tracking-tight text-ink">
-          What should we expect this year?
-        </h1>
-        <p className="mt-2 max-w-xl text-[14px] leading-relaxed text-ink/60">
-          This builds your checklist. Everything you enter stays on this machine — the app has no
-          network access beyond your local models.
-        </p>
+      <header className="mb-8 flex items-start justify-between gap-4">
+        <div>
+          <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-ink/45">
+            Tax year {year}
+          </p>
+          <h1 className="mt-1 text-[28px] font-medium tracking-tight text-ink">
+            What should we expect this year?
+          </h1>
+          <p className="mt-2 max-w-xl text-[14px] leading-relaxed text-ink/60">
+            This builds your checklist. Everything you enter stays on this machine — the app has no
+            network access beyond your local models.
+          </p>
+        </div>
+        {onOpenModelSettings && (
+          <Button variant="quiet" onClick={onOpenModelSettings} className="mt-1 shrink-0">
+            Model server
+          </Button>
+        )}
       </header>
 
-      {missing.length > 0 && (
+      {(!llmStatus?.reachable || missing.length > 0) && (
         <div className="mb-6">
-          <Notice tone="warn" title="Models not found">
-            Pull these before adding documents:
-            <pre className="mt-2 rounded-sm bg-ink/5 p-2.5 font-mono text-[12px] text-ink">
-              {missing.map((m) => `ollama pull ${m}`).join('\n')}
-            </pre>
-            You can still set up your profile now.
+          <Notice
+            tone="warn"
+            title={
+              !llmStatus?.reachable
+                ? `${health?.llm?.label || 'Local model server'} is not running`
+                : 'Models not ready'
+            }
+          >
+            {isOllama && missing.length > 0 ? (
+              <>
+                Pull these in Ollama before adding documents, or switch to LM Studio / another
+                local server in Model Settings:
+                <pre className="mt-2 rounded-sm bg-ink/5 p-2.5 font-mono text-[12px] text-ink">
+                  {missing.map((m) => `ollama pull ${m}`).join('\n')}
+                </pre>
+              </>
+            ) : (
+              <p>
+                Start your local model server ({health?.llm?.base_url || 'http://127.0.0.1:1234/v1'})
+                and load a model before adding documents.
+              </p>
+            )}
+            <div className="mt-2.5 flex items-center gap-3">
+              {onOpenModelSettings && (
+                <Button variant="quiet" onClick={onOpenModelSettings}>
+                  Configure LM Studio / local server
+                </Button>
+              )}
+              <span className="text-[12px] text-ink/55">You can still set up your profile now.</span>
+            </div>
           </Notice>
         </div>
       )}
@@ -136,8 +169,18 @@ export default function Setup({ year, health, onSaved }) {
       {!health?.embeddings?.enabled && (
         <div className="mb-6">
           <Notice tone="info" title="Semantic search is off">
-            Run <code className="font-mono text-[12px]">ollama pull nomic-embed-text</code> to enable
-            search by meaning and duplicate detection. Everything else works without it.
+            {isOllama ? (
+              <>
+                Run <code className="font-mono text-[12px]">ollama pull nomic-embed-text</code> or
+                configure a local embedding model to enable search by meaning and duplicate
+                detection. Everything else works without it.
+              </>
+            ) : (
+              <>
+                Optional: load a local embedding model and set it in Model Settings to enable
+                search by meaning and duplicate detection. Everything else works without it.
+              </>
+            )}
           </Notice>
         </div>
       )}

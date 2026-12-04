@@ -9,6 +9,7 @@ import Crypto from './pages/Crypto';
 import Carryforwards from './pages/Carryforwards';
 import Issues from './pages/Issues';
 import Package from './pages/Package';
+import ModelSettingsModal from './components/ModelSettingsModal';
 
 export default function App() {
   const [health, setHealth] = useState(null);
@@ -20,6 +21,7 @@ export default function App() {
   const [hasRentals, setHasRentals] = useState(false);
   const [hasCrypto, setHasCrypto] = useState(false);
   const [gate, setGate] = useState(null);
+  const [showModels, setShowModels] = useState(false);
 
   const boot = useCallback(async () => {
     try {
@@ -104,13 +106,31 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="flex items-center gap-4">
-          {health?.ollama?.models_missing?.length > 0 && (
-            <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-amber">
-              {health.ollama.models_missing.length} model
-              {health.ollama.models_missing.length === 1 ? '' : 's'} missing
-            </span>
-          )}
+        <div className="flex items-center gap-3">
+          {(() => {
+            const llm = health?.llm || health?.ollama;
+            const missingCount = llm?.models_missing?.length || 0;
+            const label = health?.llm?.label || 'Model server';
+            const ok = Boolean(llm?.reachable) && missingCount === 0;
+            return (
+              <button
+                onClick={() => setShowModels(true)}
+                title="Configure local model server (LM Studio, Ollama, llama.cpp, vLLM, Jan)"
+                className={`rounded-sm border px-2 py-1 font-mono text-[10px] uppercase tracking-[0.1em] transition-colors ${
+                  ok
+                    ? 'border-paper/20 text-paper/75 hover:border-paper/40 hover:text-paper'
+                    : 'border-amber/50 text-amber hover:border-amber'
+                }`}
+              >
+                {label}
+                {!llm?.reachable
+                  ? ' · offline'
+                  : missingCount > 0
+                    ? ` · ${missingCount} missing`
+                    : ''}
+              </button>
+            );
+          })()}
           <select
             value={year ?? ''}
             onChange={(e) => { setYear(Number(e.target.value)); setView('dashboard'); }}
@@ -126,7 +146,12 @@ export default function App() {
 
       <main className="min-h-0 flex-1 overflow-y-auto">
         {view === 'setup' && (
-          <Setup year={year} health={health} onSaved={() => { boot(); setView('dashboard'); }} />
+          <Setup
+            year={year}
+            health={health}
+            onSaved={() => { boot(); setView('dashboard'); }}
+            onOpenModelSettings={() => setShowModels(true)}
+          />
         )}
         {view === 'dashboard' && (
           <Dashboard
@@ -169,6 +194,13 @@ export default function App() {
           />
         )}
       </main>
+
+      {showModels && (
+        <ModelSettingsModal
+          onClose={() => setShowModels(false)}
+          onSaved={() => boot()}
+        />
+      )}
     </div>
   );
 }

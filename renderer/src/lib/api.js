@@ -267,6 +267,14 @@ export const api = {
   rolloverDepreciation: (year) =>
     request(`/years/${year}/depreciation/rollover`, { method: 'POST' }),
 
+  // ---- Track E: pluggable local open-model server settings ----
+
+  llmSettings: () => request('/settings/llm'),
+  saveLlmSettings: (body) =>
+    request('/settings/llm', { method: 'PUT', body: JSON.stringify(body) }),
+  testLlmSettings: (body) =>
+    request('/settings/llm/test', { method: 'POST', body: JSON.stringify(body) }),
+
   async packageFileUrl(packageId, filename) {
     const base = await baseUrl();
     return `${base}/packages/${packageId}/files/${encodeURIComponent(filename)}`;

@@ -48,19 +48,33 @@ def connect(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
-def _create_vec_tables(conn: sqlite3.Connection) -> None:
+def get_embed_dim(conn: sqlite3.Connection) -> int:
+    """Return the active vector dimension stored in settings (defaults to EMBED_DIM)."""
+    try:
+        stored = get_setting(conn, "embed_dim")
+        if stored:
+            dim = int(stored)
+            if dim > 0:
+                return dim
+    except (sqlite3.OperationalError, ValueError):
+        pass
+    return EMBED_DIM
+
+
+def _create_vec_tables(conn: sqlite3.Connection, dim: int | None = None) -> None:
     """Create vec0 virtual tables. No-op when the extension is unavailable."""
     if not vec_available():
         return
+    vec_dim = dim if (isinstance(dim, int) and dim > 0) else get_embed_dim(conn)
     conn.executescript(
         f"""
         CREATE VIRTUAL TABLE IF NOT EXISTS vec_documents USING vec0(
           document_id INTEGER PRIMARY KEY,
-          embedding   FLOAT[{EMBED_DIM}]
+          embedding   FLOAT[{vec_dim}]
         );
         CREATE VIRTUAL TABLE IF NOT EXISTS vec_transactions USING vec0(
           transaction_id INTEGER PRIMARY KEY,
-          embedding      FLOAT[{EMBED_DIM}]
+          embedding      FLOAT[{vec_dim}]
         );
         """
     )
@@ -125,17 +139,19 @@ def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
     conn.commit()
 
 
-def reset_vector_space(conn: sqlite3.Connection) -> None:
-    """Drop and rebuild vector tables. Used when the embedding model changes.
+def reset_vector_space(conn: sqlite3.Connection, dim: int | None = None) -> None:
+    """Drop and rebuild vector tables. Used when the embedding model or dimension changes.
 
     Only vectors are destroyed. Extracted tax data is never touched.
     """
+    vec_dim = dim if (isinstance(dim, int) and dim > 0) else get_embed_dim(conn)
+    set_setting(conn, "embed_dim", str(vec_dim))
     conn.execute("DELETE FROM document_embeddings_meta")
     conn.execute("DELETE FROM transaction_embeddings_meta")
     if vec_available():
         conn.execute("DROP TABLE IF EXISTS vec_documents")
         conn.execute("DROP TABLE IF EXISTS vec_transactions")
         conn.commit()
-        _create_vec_tables(conn)
+        _create_vec_tables(conn, dim=vec_dim)
     conn.commit()
-    log.info("vector space reset")
+    log.info("vector space reset (dim=%s)", vec_dim)

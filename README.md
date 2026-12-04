@@ -102,6 +102,36 @@ by meaning and duplicate detection.
 
 ## Setup
 
+### One-command local install & test
+
+**Windows (PowerShell):**
+
+```powershell
+# Inside an existing clone (installs missing Git/Node 20+/Python 3.12 via winget,
+# creates .venv, installs Python + Node deps, enables privacy hooks, runs tests):
+powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -AutoInstall
+
+# Launch configured for LM Studio (127.0.0.1:1234/v1):
+.\scripts\start.ps1 -LMStudio
+
+# Or run tests only:
+.\scripts\start.ps1 -TestOnly
+```
+
+On a brand-new Windows machine with no clone yet, download `scripts/setup.ps1`
+and run it with `-TargetDir C:\dev\tax-hub -AutoInstall -Start -LMStudio` to
+clone from GitHub, install prerequisites, run the test suite, and start the app.
+
+**macOS / Linux / WSL:**
+
+```bash
+chmod +x scripts/setup.sh scripts/start.sh
+./scripts/setup.sh
+./scripts/start.sh --lmstudio      # or ./scripts/start.sh --test
+```
+
+### Manual setup
+
 ```bash
 npm install                     # also installs the renderer
 pip install -r python/requirements.txt
@@ -109,8 +139,9 @@ pip install -r python/requirements.txt
 npm run dev                     # Vite + Electron with hot reload
 ```
 
-The Electron main process starts the Python sidecar automatically on a free port
-beginning at 8756 and waits for `/health` before opening a window.
+The Electron main process automatically uses `.venv` if present (otherwise
+`TAXHUB_PYTHON` or system Python), starts the Python sidecar on a free port
+beginning at 8756, and waits for `/health` before opening a window.
 
 Optional environment variables: `TAXHUB_PYTHON` (override Python executable),
 `TAXHUB_PORT` (default `8756`), `TAXHUB_DATA_ROOT` (default `~/Documents/TaxHub`),
@@ -222,7 +253,7 @@ Electron main  ──spawns──▶  Python sidecar (FastAPI, 127.0.0.1)
 | `python/output/package.py` | Package assembly, CSVs, source bundle, manifest |
 | `python/models/` | Pydantic schema per form type; Schedule E category definitions |
 | `python/db/` | Numbered migrations, repository |
-| `scripts/` | Synthetic fixture generator (`make_fixtures.py`) and privacy scanner (`privacy_check.py`) |
+| `scripts/` | Local bootstrap & launchers (`setup.ps1`, `start.ps1`, `setup.sh`, `start.sh`), fixture generator (`make_fixtures.py`), and privacy scanner (`privacy_check.py`) |
 | `.githooks/` | Local `pre-commit` and `pre-push` privacy guardrails |
 | `.github/workflows/` | GitHub Actions PR privacy guardrail and CI test/build workflows |
 

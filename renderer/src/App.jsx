@@ -15,6 +15,9 @@ export default function App() {
   const [health, setHealth] = useState(null);
   const [year, setYear] = useState(null);
   const [years, setYears] = useState([]);
+  const [configuredYears, setConfiguredYears] = useState([]);
+  const [currentCalendarYear, setCurrentCalendarYear] = useState(new Date().getFullYear());
+  const [defaultYear, setDefaultYear] = useState(new Date().getFullYear() - 1);
   const [view, setView] = useState('loading');
   const [documentId, setDocumentId] = useState(null);
   const [bootError, setBootError] = useState(null);
@@ -23,27 +26,38 @@ export default function App() {
   const [gate, setGate] = useState(null);
   const [showModels, setShowModels] = useState(false);
 
-  const boot = useCallback(async () => {
+  const loadYear = useCallback(async (activeYear, forceDashboard = false) => {
+    setYear(activeYear);
+    try {
+      const profile = await api.getProfile(activeYear);
+      setHasRentals((profile.rentals || []).length > 0);
+      setHasCrypto(Boolean(profile.has_crypto) || (profile.crypto_exchanges || []).length > 0);
+      api.readiness(activeYear).then(setGate).catch(() => setGate(null));
+      setView((v) => (forceDashboard || v === 'loading' || v === 'setup' ? 'dashboard' : v));
+    } catch {
+      setHasRentals(false);
+      setHasCrypto(false);
+      setGate(null);
+      setView('setup');
+    }
+  }, []);
+
+  const boot = useCallback(async (preferredYear = null) => {
     try {
       const [h, y] = await Promise.all([api.health(), api.years()]);
       setHealth(h);
-      setYears(y.years);
-      const active = y.years[0] ?? y.default_year;
-      setYear(active);
-      try {
-        const profile = await api.getProfile(active);
-        setHasRentals((profile.rentals || []).length > 0);
-        setHasCrypto(Boolean(profile.has_crypto) || (profile.crypto_exchanges || []).length > 0);
-        api.readiness(active).then(setGate).catch(() => setGate(null));
-        setView((v) => (v === 'loading' || v === 'setup' ? 'dashboard' : v));
-      } catch {
-        setView('setup');
-      }
+      const selectable = y.years?.length ? y.years : [y.default_year];
+      setYears(selectable);
+      setConfiguredYears(y.configured_years || []);
+      if (y.current_year) setCurrentCalendarYear(y.current_year);
+      if (y.default_year) setDefaultYear(y.default_year);
+      const active = preferredYear ?? y.default_year ?? selectable[0];
+      await loadYear(active, preferredYear !== null);
     } catch (err) {
       setBootError(err.message);
       setView('error');
     }
-  }, []);
+  }, [loadYear]);
 
   useEffect(() => { boot(); }, [boot]);
 
@@ -133,13 +147,25 @@ export default function App() {
           })()}
           <select
             value={year ?? ''}
-            onChange={(e) => { setYear(Number(e.target.value)); setView('dashboard'); }}
+            onChange={(e) => loadYear(Number(e.target.value), true)}
+            aria-label="Select tax year"
             className="rounded-sm border border-paper/20 bg-transparent px-2 py-1 font-mono
               text-[12px] tabular-nums text-paper outline-none"
           >
-            {(years.length ? years : [year]).map((y) => (
-              <option key={y} value={y} className="text-ink">{y}</option>
-            ))}
+            {(years.length ? years : [year]).map((y) => {
+              const isConfigured = configuredYears.includes(y);
+              const tag =
+                y === currentCalendarYear
+                  ? 'current'
+                  : y < defaultYear
+                    ? (isConfigured ? 'archive ✓' : 'past return')
+                    : (isConfigured ? 'active ✓' : '');
+              return (
+                <option key={y} value={y} className="text-ink">
+                  {tag ? `${y} · ${tag}` : y}
+                </option>
+              );
+            })}
           </select>
         </div>
       </header>
@@ -148,14 +174,18 @@ export default function App() {
         {view === 'setup' && (
           <Setup
             year={year}
+            defaultYear={defaultYear}
+            currentCalendarYear={currentCalendarYear}
             health={health}
-            onSaved={() => { boot(); setView('dashboard'); }}
+            onSaved={() => boot(year)}
             onOpenModelSettings={() => setShowModels(true)}
           />
         )}
         {view === 'dashboard' && (
           <Dashboard
             year={year}
+            defaultYear={defaultYear}
+            currentCalendarYear={currentCalendarYear}
             health={health}
             onOpenDocument={openDocument}
             onEditProfile={() => setView('setup')}
@@ -166,7 +196,7 @@ export default function App() {
           <DocumentReview
             documentId={documentId}
             onBack={() => setView('dashboard')}
-            onChanged={boot}
+            onChanged={() => boot(year)}
           />
         )}
         {view === 'expenses' && (
@@ -198,7 +228,7 @@ export default function App() {
       {showModels && (
         <ModelSettingsModal
           onClose={() => setShowModels(false)}
-          onSaved={() => boot()}
+          onSaved={() => boot(year)}
         />
       )}
     </div>

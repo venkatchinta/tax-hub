@@ -5,6 +5,7 @@ import {
 } from '../components/Primitives';
 
 const DEFAULT_DOC_TYPES = [
+  'tax_return_federal', 'tax_return_state', 'irs_transcript',
   'W-2', '1099-B', '1099-DA', '1099-DIV', '1099-INT', '1099-NEC', '1099-MISC', '1099-R',
   '1098', '1098-E', '1095-A', '5498-SA', '1099-SA', 'property_tax_statement',
   'hoa_statement', 'insurance_statement', 'charitable_receipt', 'vehicle_purchase',

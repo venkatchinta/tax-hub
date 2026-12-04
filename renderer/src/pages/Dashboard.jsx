@@ -3,6 +3,7 @@ import { api } from '../lib/api';
 import { Button, Empty, Notice, ReadinessBar, StatusTag } from '../components/Primitives';
 
 const CATEGORY_LABELS = {
+  returns: 'Filed tax returns',
   income: 'Income',
   primary_home: 'Primary home',
   rental: 'Rental property',
@@ -10,9 +11,17 @@ const CATEGORY_LABELS = {
   other: 'Other',
 };
 
-const CATEGORY_ORDER = ['income', 'primary_home', 'rental', 'hsa', 'other'];
+const CATEGORY_ORDER = ['returns', 'income', 'primary_home', 'rental', 'hsa', 'other'];
 
-export default function Dashboard({ year, health, onOpenDocument, onEditProfile, onOpenIssues }) {
+export default function Dashboard({
+  year,
+  defaultYear,
+  currentCalendarYear,
+  health,
+  onOpenDocument,
+  onEditProfile,
+  onOpenIssues,
+}) {
   const [data, setData] = useState(null);
   const [uploading, setUploading] = useState([]);
   const [errors, setErrors] = useState([]);
@@ -61,10 +70,24 @@ export default function Dashboard({ year, health, onOpenDocument, onEditProfile,
   }
 
   const needsReview = data.needs_review || [];
+  const isPastYear = defaultYear != null && year < defaultYear;
+  const isCurrentYear = currentCalendarYear != null && year >= currentCalendarYear;
 
   return (
     <div className="grid grid-cols-[1fr_340px] gap-8 px-8 py-8">
       <div className="space-y-6">
+        {isPastYear && (
+          <Notice tone="info" title={`Tax year ${year} — Prior-year return archive`}>
+            Drop your filed Federal (Form 1040) and State tax return PDFs, IRS transcripts, or
+            supporting records here to maintain your 7-year tax history.
+          </Notice>
+        )}
+        {isCurrentYear && (
+          <Notice tone="info" title={`Tax year ${year} — Current year in progress`}>
+            Collect mid-year receipts, estimated tax payments, property tax statements, and rental
+            expenses as the year unfolds.
+          </Notice>
+        )}
         <div
           onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
           onDragLeave={() => setDragging(false)}

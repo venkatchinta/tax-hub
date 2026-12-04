@@ -20,6 +20,7 @@ from models import schedule_e
 # so the packet reads top to bottom alongside the interview.
 SECTION_ORDER = [
     "personal",
+    "filed_returns",
     "wages",
     "interest_dividends",
     "capital_gains",
@@ -35,6 +36,30 @@ SECTION_ORDER = [
 
 # Which extracted fields matter per form, and what to call them on the packet.
 FIELD_LABELS = {
+    "tax_return_federal": [
+        ("filing_status", "Filing status"),
+        ("adjusted_gross_income", "Line 11 — Adjusted Gross Income (AGI)"),
+        ("taxable_income", "Line 15 — Taxable income"),
+        ("total_tax", "Line 24 — Total tax"),
+        ("total_payments", "Line 33 — Total payments"),
+        ("refund_amount", "Line 35a — Refund"),
+        ("amount_owed", "Line 37 — Amount owed"),
+        ("filed_date", "Filed date"),
+    ],
+    "tax_return_state": [
+        ("state", "State"),
+        ("adjusted_gross_income", "State AGI"),
+        ("total_tax", "Total state tax"),
+        ("refund_amount", "State refund"),
+        ("amount_owed", "State amount owed"),
+        ("filed_date", "Filed date"),
+    ],
+    "irs_transcript": [
+        ("transcript_type", "Transcript type"),
+        ("adjusted_gross_income", "AGI per IRS transcript"),
+        ("total_tax", "Total tax per IRS transcript"),
+        ("account_balance", "Account balance"),
+    ],
     "W-2": [
         ("wages_box1", "Box 1 — Wages, tips, other compensation"),
         ("federal_tax_withheld_box2", "Box 2 — Federal income tax withheld"),
@@ -148,6 +173,9 @@ FIELD_LABELS = {
 
 # Which packet section each form belongs to.
 SECTION_FOR_DOC = {
+    "tax_return_federal": "filed_returns",
+    "tax_return_state": "filed_returns",
+    "irs_transcript": "filed_returns",
     "W-2": "wages",
     "1099-INT": "interest_dividends",
     "1099-DIV": "interest_dividends",
@@ -170,6 +198,7 @@ SECTION_FOR_DOC = {
 
 SECTION_TITLES = {
     "personal": "Personal information",
+    "filed_returns": "Filed tax returns & IRS transcripts",
     "wages": "Wages (W-2)",
     "interest_dividends": "Interest and dividends",
     "capital_gains": "Investment sales and capital gains",
@@ -185,6 +214,7 @@ SECTION_TITLES = {
 
 # Where each section lives in the TurboTax interview, for the checklist.
 TURBOTAX_SCREEN = {
+    "filed_returns": "Prior-Year Filed Return Archive (Form 1040 / State / IRS Transcript)",
     "wages": "Wages & Income → Job (W-2)",
     "interest_dividends": "Wages & Income → Interest and Dividends",
     "capital_gains": "Wages & Income → Investments and Savings",

@@ -6,6 +6,9 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 DOC_TYPES = [
+    "tax_return_federal",
+    "tax_return_state",
+    "irs_transcript",
     "W-2",
     "1099-B",
     "1099-DA",
@@ -30,6 +33,9 @@ DOC_TYPES = [
 ]
 
 CATEGORY_FOR_DOC_TYPE = {
+    "tax_return_federal": "returns",
+    "tax_return_state": "returns",
+    "irs_transcript": "returns",
     "W-2": "income",
     "1099-B": "income",
     "1099-DA": "income",
@@ -241,12 +247,45 @@ class ForeignAccountStatement(BaseDoc):
     interest_earned_usd: float | None = None
 
 
+class FederalTaxReturn(BaseDoc):
+    filing_status: str | None = None
+    adjusted_gross_income: float | None = Field(None, description="Form 1040 Line 11 Adjusted Gross Income (AGI)")
+    taxable_income: float | None = Field(None, description="Form 1040 Line 15 Taxable income")
+    total_tax: float | None = Field(None, description="Form 1040 Line 24 Total tax")
+    total_payments: float | None = Field(None, description="Form 1040 Line 33 Total payments")
+    refund_amount: float | None = Field(None, description="Form 1040 Line 35a Refund amount")
+    amount_owed: float | None = Field(None, description="Form 1040 Line 37 Amount you owe")
+    filed_date: str | None = None
+    preparer_or_software: str | None = None
+
+
+class StateTaxReturn(BaseDoc):
+    state: str | None = Field(None, description="Two-letter US state code, e.g. CA, NY, TX")
+    filing_status: str | None = None
+    adjusted_gross_income: float | None = None
+    total_tax: float | None = None
+    refund_amount: float | None = None
+    amount_owed: float | None = None
+    filed_date: str | None = None
+
+
+class IRSTranscript(BaseDoc):
+    transcript_type: str | None = Field(None, description="Return Transcript, Account Transcript, or Wage & Income")
+    adjusted_gross_income: float | None = None
+    taxable_income: float | None = None
+    total_tax: float | None = None
+    account_balance: float | None = None
+
+
 class GenericDocument(BaseDoc):
     summary: str | None = Field(None, description="One-sentence description of the document")
     total_amount: float | None = None
 
 
 SCHEMA_FOR_DOC_TYPE: dict[str, type[BaseDoc]] = {
+    "tax_return_federal": FederalTaxReturn,
+    "tax_return_state": StateTaxReturn,
+    "irs_transcript": IRSTranscript,
     "W-2": W2,
     "1099-B": Form1099B,
     "1099-DA": Form1099DA,

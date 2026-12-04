@@ -1,4 +1,5 @@
 const { spawn } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 const net = require('net');
 const { app } = require('electron');
@@ -32,8 +33,15 @@ function waitForHealth(p, timeoutMs = 30000) {
   });
 }
 
-function pythonCommand() {
+function pythonCommand(isDev) {
   if (process.env.TAXHUB_PYTHON) return process.env.TAXHUB_PYTHON;
+  if (isDev) {
+    const repoRoot = path.join(__dirname, '..');
+    const venvPython = process.platform === 'win32'
+      ? path.join(repoRoot, '.venv', 'Scripts', 'python.exe')
+      : path.join(repoRoot, '.venv', 'bin', 'python');
+    if (fs.existsSync(venvPython)) return venvPython;
+  }
   return process.platform === 'win32' ? 'python' : 'python3';
 }
 
@@ -46,7 +54,7 @@ async function startSidecar({ isDev }) {
 
   const dataRoot = path.join(app.getPath('documents'), 'TaxHub');
 
-  child = spawn(pythonCommand(), ['server.py', '--port', String(port), '--data-root', dataRoot], {
+  child = spawn(pythonCommand(isDev), ['server.py', '--port', String(port), '--data-root', dataRoot], {
     cwd: scriptDir,
     env: { ...process.env, PYTHONUNBUFFERED: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],

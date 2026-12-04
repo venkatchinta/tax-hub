@@ -55,6 +55,15 @@ try {
         exit $LASTEXITCODE
     }
 
+    # Ensure Electron binary was downloaded (newer npm skips postinstall scripts by default).
+    $electronPathTxt = Join-Path $repoDir "node_modules\electron\path.txt"
+    $electronInstaller = Join-Path $repoDir "node_modules\electron\install.js"
+    if (-not (Test-Path $electronPathTxt) -and (Test-Path $electronInstaller)) {
+        Write-Host "Downloading Electron desktop runtime binary (one-time)..." -ForegroundColor Cyan
+        & node $electronInstaller
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+
     Write-Host "Starting Tax Document Hub (Python: $venvPython)..." -ForegroundColor Green
     & npm run dev
 } finally {

@@ -96,7 +96,18 @@ fi
 ok "Python dependencies installed"
 
 step "Installing Node.js, Electron, and React renderer dependencies"
-(cd "$REPO_DIR" && npm install)
+(
+  cd "$REPO_DIR"
+  npm install
+  # Newer npm versions skip dependency postinstall scripts by default; ensure Electron binary exists.
+  if [[ ! -f "node_modules/electron/path.txt" && -f "node_modules/electron/install.js" ]]; then
+    echo "  Downloading Electron desktop runtime binary..."
+    node node_modules/electron/install.js
+  fi
+  if [[ -f "renderer/node_modules/esbuild/install.js" ]]; then
+    node renderer/node_modules/esbuild/install.js >/dev/null 2>&1 || true
+  fi
+)
 ok "Node & renderer dependencies installed"
 
 step "Running privacy guardrail and Python test suite"

@@ -273,6 +273,22 @@ Push-Location $repoDir
 try {
     & $npmExe install
     if ($LASTEXITCODE -ne 0) { throw "npm install failed." }
+
+    # Newer npm releases (Node 24+/26+) skip dependency postinstall scripts by default,
+    # leaving Electron's binary undownloaded. Run electron/esbuild install scripts if needed.
+    $electronPathTxt = Join-Path $repoDir "node_modules\electron\path.txt"
+    $electronInstaller = Join-Path $repoDir "node_modules\electron\install.js"
+    if (-not (Test-Path $electronPathTxt) -and (Test-Path $electronInstaller)) {
+        Write-Host "  Downloading Electron desktop runtime binary..."
+        & $nodeInfo.Path $electronInstaller
+        if ($LASTEXITCODE -ne 0) { throw "Electron binary download failed." }
+    }
+
+    $esbuildInstaller = Join-Path $repoDir "renderer\node_modules\esbuild\install.js"
+    if (Test-Path $esbuildInstaller) {
+        & $nodeInfo.Path $esbuildInstaller 2>$null
+    }
+
     Write-Ok "Node & renderer dependencies installed"
 } finally {
     Pop-Location

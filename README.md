@@ -181,7 +181,7 @@ The expense review queue is built for speed:
 ### Tests
 
 ```bash
-npm run test:python             # 201 tests, no local model server required
+npm run test:python             # 205 tests, no local model server required
 python scripts/privacy_check.py --mode repo
 ```
 
@@ -263,8 +263,9 @@ Electron main  ──spawns──▶  Python sidecar (FastAPI, 127.0.0.1)
 ~/Documents/TaxHub/
 ├── app.db
 └── years/2025/
-    ├── 01_Income/          02_Primary_Home/    03_Rental/
-    ├── 04_HSA/             05_Other/           99_Generated/
+    ├── 00_Tax_Returns/     01_Income/          02_Primary_Home/
+    ├── 03_Rental/          04_HSA/             05_Other/
+    └── 99_Generated/
 ```
 
 Outside the repo, in a folder you can open and browse. Original files are moved
@@ -279,7 +280,8 @@ here under canonical names, never copied into an opaque app directory.
    password-protected PDFs — passwords are never logged or persisted). Under 50
    characters means it's a scan, so pages render at 200dpi and go to the vision
    model instead.
-3. **Classify** — Llama 3.2 picks one of 20 known form types (including `1099-R`,
+3. **Classify** — local model picks one of 23 known form types (including
+   `tax_return_federal`, `tax_return_state`, `irs_transcript`, `1099-R`,
    `1099-DA`, `charitable_receipt`, `vehicle_purchase`,
    `foreign_account_statement`, expanded `W-2` Box 12, and expanded `K-1`), or
    `unknown`.

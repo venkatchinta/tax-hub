@@ -17,6 +17,9 @@ from models import schedule_e
 
 # The fields worth watching year over year. Everything else is noise.
 TRACKED_FIELDS = {
+    "tax_return_federal": ["adjusted_gross_income", "taxable_income", "total_tax", "refund_amount", "amount_owed"],
+    "tax_return_state": ["adjusted_gross_income", "total_tax", "refund_amount", "amount_owed"],
+    "irs_transcript": ["adjusted_gross_income", "total_tax", "account_balance"],
     "W-2": ["wages_box1", "federal_tax_withheld_box2", "social_security_wages_box3",
             "medicare_wages_box5", "state_wages_box16"],
     "1098": ["mortgage_interest_box1", "outstanding_principal_box2", "property_taxes_paid"],

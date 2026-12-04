@@ -12,6 +12,25 @@ def build(profile: TaxProfile) -> list[dict]:
             {"category": category, "doc_type": doc_type, "label": label, "expected_source": source}
         )
 
+    if profile.expect_federal_return or (
+        profile.is_prior_year_archive
+        and not profile.expect_state_return
+        and not profile.expect_irs_transcript
+    ):
+        add("returns", "tax_return_federal", "Filed Federal Tax Return (Form 1040)")
+
+    if profile.expect_state_return:
+        st = (profile.state_code or "").strip().upper()
+        add(
+            "returns",
+            "tax_return_state",
+            f"Filed State Tax Return{f' ({st})' if st else ''}",
+            st or None,
+        )
+
+    if profile.expect_irs_transcript:
+        add("returns", "irs_transcript", "IRS Tax Return / Account Transcript")
+
     for employer in profile.employers:
         if employer.expects_w2:
             add("income", "W-2", f"W-2 from {employer.name}", employer.name)

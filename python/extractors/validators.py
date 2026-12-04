@@ -184,6 +184,24 @@ def _check_yoy(fields: dict, prior: dict) -> list[str]:
     return warnings
 
 
+PRIOR_YEARS_WINDOW = 7
+
+
 def current_tax_year_default() -> int:
     """Most people file for the prior calendar year."""
     return date.today().year - 1
+
+
+def selectable_tax_years(
+    configured_years: list[int] | None = None,
+    today: date | None = None,
+    lookback_years: int = PRIOR_YEARS_WINDOW,
+) -> list[int]:
+    """Return current calendar year plus the last `lookback_years` years (descending),
+    merged with any older configured years already stored in the database.
+    """
+    current = (today or date.today()).year
+    window = set(range(current, current - lookback_years - 1, -1))
+    if configured_years:
+        window.update(int(y) for y in configured_years)
+    return sorted(window, reverse=True)

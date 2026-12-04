@@ -20,6 +20,22 @@ const BLANK = {
   purchased_vehicle: false,
   has_foreign_accounts: false,
   foreign_account_countries: [],
+  is_prior_year_archive: false,
+  expect_federal_return: false,
+  expect_state_return: false,
+  state_code: '',
+  expect_irs_transcript: false,
+};
+
+const BLANK_ARCHIVE = {
+  ...BLANK,
+  employers: [],
+  brokerages: [],
+  primary_home: null,
+  is_prior_year_archive: true,
+  expect_federal_return: true,
+  expect_state_return: true,
+  expect_irs_transcript: false,
 };
 
 const FILING_STATUSES = [
@@ -72,14 +88,17 @@ function Section({ n, title, description, children }) {
   );
 }
 
-export default function Setup({ year, health, onSaved, onOpenModelSettings }) {
-  const [profile, setProfile] = useState(BLANK);
+export default function Setup({ year, defaultYear, currentCalendarYear, health, onSaved, onOpenModelSettings }) {
+  const isPastYear = defaultYear != null && year < defaultYear;
+  const [profile, setProfile] = useState(isPastYear ? BLANK_ARCHIVE : BLANK);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    api.getProfile(year).then(setProfile).catch(() => setProfile(BLANK));
-  }, [year]);
+    api.getProfile(year)
+      .then((p) => setProfile({ ...BLANK, ...p }))
+      .catch(() => setProfile(isPastYear ? BLANK_ARCHIVE : BLANK));
+  }, [year, isPastYear]);
 
   const set = (patch) => setProfile((p) => ({ ...p, ...patch }));
 
@@ -87,13 +106,16 @@ export default function Setup({ year, health, onSaved, onOpenModelSettings }) {
     setSaving(true);
     setError(null);
     try {
+      const archiveOnly = Boolean(profile.is_prior_year_archive);
       const clean = {
         ...profile,
-        employers: profile.employers.filter((e) => e.name.trim()),
-        brokerages: profile.brokerages.filter((b) => b.institution.trim()),
-        rentals: profile.rentals.filter((r) => r.label.trim()),
-        crypto_exchanges: (profile.crypto_exchanges || []).filter(Boolean),
-        foreign_account_countries: (profile.foreign_account_countries || []).filter(Boolean),
+        employers: archiveOnly ? [] : (profile.employers || []).filter((e) => e.name.trim()),
+        brokerages: archiveOnly ? [] : (profile.brokerages || []).filter((b) => b.institution.trim()),
+        primary_home: archiveOnly ? null : profile.primary_home,
+        rentals: archiveOnly ? [] : (profile.rentals || []).filter((r) => r.label.trim()),
+        crypto_exchanges: archiveOnly ? [] : (profile.crypto_exchanges || []).filter(Boolean),
+        foreign_account_countries: archiveOnly ? [] : (profile.foreign_account_countries || []).filter(Boolean),
+        state_code: (profile.state_code || '').trim().toUpperCase() || null,
       };
       await api.saveProfile(year, clean);
       onSaved();
@@ -107,6 +129,7 @@ export default function Setup({ year, health, onSaved, onOpenModelSettings }) {
   const llmStatus = health?.llm || health?.ollama;
   const missing = llmStatus?.models_missing || [];
   const isOllama = (health?.llm?.provider || 'ollama') === 'ollama';
+  const archiveOnly = Boolean(profile.is_prior_year_archive);
 
   return (
     <div className="mx-auto max-w-3xl px-8 py-10">
@@ -114,13 +137,19 @@ export default function Setup({ year, health, onSaved, onOpenModelSettings }) {
         <div>
           <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-ink/45">
             Tax year {year}
+            {isPastYear
+              ? ' · 7-year return archive'
+              : currentCalendarYear != null && year >= currentCalendarYear
+                ? ' · current year'
+                : ''}
           </p>
           <h1 className="mt-1 text-[28px] font-medium tracking-tight text-ink">
-            What should we expect this year?
+            {archiveOnly ? `Archive your ${year} tax returns` : 'What should we expect this year?'}
           </h1>
           <p className="mt-2 max-w-xl text-[14px] leading-relaxed text-ink/60">
-            This builds your checklist. Everything you enter stays on this machine — the app has no
-            network access beyond your local models.
+            {archiveOnly
+              ? 'Keep your filed Federal & State returns and IRS transcripts organized locally for the 7-year IRS retention window. You can still drop any supporting W-2s, 1099s, or K-1s into this year.'
+              : 'This builds your checklist. Everything you enter stays on this machine — the app has no network access beyond your local models.'}
           </p>
         </div>
         {onOpenModelSettings && (
@@ -186,6 +215,40 @@ export default function Setup({ year, health, onSaved, onOpenModelSettings }) {
       )}
 
       <div className="space-y-6 rounded-sm border border-rule bg-paper p-7">
+        {isPastYear && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-sm border border-rule bg-canvas/60 px-4 py-3">
+            <div>
+              <p className="text-[13px] font-medium text-ink">Prior-year tracking mode</p>
+              <p className="text-[12px] text-ink/55">
+                Track filed returns only, or expand to build a full W-2/1099/rental checklist.
+              </p>
+            </div>
+            <div className="flex gap-1">
+              <button
+                type="button"
+                onClick={() => set({
+                  is_prior_year_archive: true,
+                  expect_federal_return: true,
+                })}
+                className={`rounded-sm px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.08em] ${
+                  archiveOnly ? 'bg-ink text-paper' : 'border border-rule text-ink/65 hover:text-ink'
+                }`}
+              >
+                Filed returns archive
+              </button>
+              <button
+                type="button"
+                onClick={() => set({ is_prior_year_archive: false })}
+                className={`rounded-sm px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.08em] ${
+                  !archiveOnly ? 'bg-ink text-paper' : 'border border-rule text-ink/65 hover:text-ink'
+                }`}
+              >
+                Full year checklist
+              </button>
+            </div>
+          </div>
+        )}
+
         <Section n={1} title="Filing status">
           <select
             value={profile.filing_status}
@@ -199,6 +262,39 @@ export default function Setup({ year, health, onSaved, onOpenModelSettings }) {
           </select>
         </Section>
 
+        {archiveOnly ? (
+          <Section
+            n={2}
+            title="Filed tax return documents"
+            description="Select the filed returns and IRS transcripts you want tracked for this year."
+          >
+            <Check
+              label="Filed Federal Tax Return (Form 1040)"
+              checked={Boolean(profile.expect_federal_return)}
+              onChange={(v) => set({ expect_federal_return: v })}
+            />
+            <Check
+              label="Filed State Tax Return"
+              checked={Boolean(profile.expect_state_return)}
+              onChange={(v) => set({ expect_state_return: v })}
+            />
+            {profile.expect_state_return && (
+              <Field
+                label="State code (optional)"
+                value={profile.state_code || ''}
+                placeholder="e.g. CA, NY, TX"
+                maxLength={2}
+                onChange={(e) => set({ state_code: e.target.value.toUpperCase() })}
+              />
+            )}
+            <Check
+              label="IRS Tax Return / Account Transcript"
+              checked={Boolean(profile.expect_irs_transcript)}
+              onChange={(v) => set({ expect_irs_transcript: v })}
+            />
+          </Section>
+        ) : (
+          <>
         <Section n={2} title="Employers" description="One W-2 expected per employer.">
           {profile.employers.map((employer, i) => (
             <div key={i} className="flex gap-2">
@@ -471,7 +567,33 @@ export default function Setup({ year, health, onSaved, onOpenModelSettings }) {
               }
             />
           )}
+          <Check
+            label="Track filed Federal Tax Return (Form 1040)"
+            checked={Boolean(profile.expect_federal_return)}
+            onChange={(v) => set({ expect_federal_return: v })}
+          />
+          <Check
+            label="Track filed State Tax Return"
+            checked={Boolean(profile.expect_state_return)}
+            onChange={(v) => set({ expect_state_return: v })}
+          />
+          {profile.expect_state_return && (
+            <Field
+              label="State code (optional)"
+              value={profile.state_code || ''}
+              placeholder="e.g. CA, NY, TX"
+              maxLength={2}
+              onChange={(e) => set({ state_code: e.target.value.toUpperCase() })}
+            />
+          )}
+          <Check
+            label="Track IRS Account / Return Transcript"
+            checked={Boolean(profile.expect_irs_transcript)}
+            onChange={(v) => set({ expect_irs_transcript: v })}
+          />
         </Section>
+          </>
+        )}
       </div>
 
       {error && (
@@ -482,7 +604,7 @@ export default function Setup({ year, health, onSaved, onOpenModelSettings }) {
 
       <div className="mt-6 flex justify-end">
         <Button onClick={save} disabled={saving}>
-          {saving ? 'Saving…' : 'Build my checklist'}
+          {saving ? 'Saving…' : (archiveOnly ? `Create ${year} return archive` : 'Build my checklist')}
         </Button>
       </div>
     </div>

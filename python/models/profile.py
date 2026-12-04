@@ -61,5 +61,10 @@ class TaxProfile(BaseModel):
     purchased_vehicle: bool = False
     has_foreign_accounts: bool = False
     foreign_account_countries: list[str] = Field(default_factory=list)
+    is_prior_year_archive: bool = False
+    expect_federal_return: bool = False
+    expect_state_return: bool = False
+    state_code: str | None = None
+    expect_irs_transcript: bool = False
     made_estimated_payments: bool = False
     notes: str | None = None

@@ -28,6 +28,7 @@ PASSWORD_REQUIRED_NOTE = (
 )
 
 CATEGORY_FOLDER = {
+    "returns": "00_Tax_Returns",
     "income": "01_Income",
     "primary_home": "02_Primary_Home",
     "rental": "03_Rental",

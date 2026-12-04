@@ -12,7 +12,7 @@ import shutil
 import sys
 import tempfile
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Query
@@ -39,7 +39,7 @@ from csv_import import CSVImportError  # noqa: E402
 from db import connection, repository as repo  # noqa: E402
 from embeddings.service import EmbeddingService  # noqa: E402
 from extractors.pdf_text import EncryptedPDFError  # noqa: E402
-from extractors.validators import current_tax_year_default  # noqa: E402
+from extractors.validators import current_tax_year_default, selectable_tax_years  # noqa: E402
 from models import documents as document_models, schedule_e  # noqa: E402
 from models.profile import TaxProfile  # noqa: E402
 
@@ -115,8 +115,14 @@ class ProfileBody(BaseModel):
 
 @app.get("/years")
 def get_years() -> dict:
-    years = repo.list_years(conn)
-    return {"years": years, "default_year": years[0] if years else current_tax_year_default()}
+    configured = repo.list_years(conn)
+    available = selectable_tax_years(configured)
+    return {
+        "years": available,
+        "configured_years": configured,
+        "current_year": date.today().year,
+        "default_year": configured[0] if configured else current_tax_year_default(),
+    }
 
 
 @app.get("/years/{year}/profile")
@@ -131,7 +137,7 @@ def get_profile(year: int) -> dict:
 def put_profile(year: int, body: ProfileBody) -> dict:
     repo.upsert_tax_year(conn, year, body.profile)
     repo.replace_checklist(conn, year, checklist_builder.build(body.profile))
-    for folder in ("01_Income", "02_Primary_Home", "03_Rental", "04_HSA", "05_Other", "99_Generated"):
+    for folder in ("00_Tax_Returns", "01_Income", "02_Primary_Home", "03_Rental", "04_HSA", "05_Other", "99_Generated"):
         (DATA_ROOT / "years" / str(year) / folder).mkdir(parents=True, exist_ok=True)
 
     properties = expenses.ensure_properties(

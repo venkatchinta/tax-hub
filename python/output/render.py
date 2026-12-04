@@ -198,9 +198,11 @@ def _wrap(text: str, width: int) -> list[str]:
 
 
 def _stamp(tax_year: int) -> str:
+    now = datetime.now()
+    hour = now.hour % 12 or 12
     return (
         f"Tax year {tax_year}  ·  generated "
-        f"{datetime.now().strftime('%B %-d, %Y at %-I:%M %p')}"
+        f"{now.strftime('%B')} {now.day}, {now.year} at {hour}:{now.strftime('%M %p')}"
     )
 
 

@@ -49,6 +49,14 @@ function Refresh-SessionPath {
     $env:Path = "$machinePath;$userPath"
 }
 
+function Add-DirToPath([string]$ExePath) {
+    if (-not $ExePath) { return }
+    $dir = Split-Path -Parent $ExePath
+    if ($dir -and ($env:Path -split ';' | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') }).Count -eq 0) {
+        $env:Path = "$dir;$env:Path"
+    }
+}
+
 function Install-WingetPackage([string]$PackageId, [string]$DisplayName) {
     $winget = Get-Command winget -ErrorAction SilentlyContinue
     if (-not $winget) {
@@ -177,6 +185,7 @@ if (-not $gitExe) {
     $gitExe = Find-WorkingGit
     if (-not $gitExe) { throw "Git was installed but not yet found in PATH. Open a new PowerShell window and re-run." }
 }
+Add-DirToPath $gitExe
 Write-Ok "Git: $(& $gitExe --version)"
 
 $nodeInfo = Find-WorkingNode
@@ -185,8 +194,10 @@ if (-not $nodeInfo) {
     $nodeInfo = Find-WorkingNode
     if (-not $nodeInfo) { throw "Node.js was installed but not yet found in PATH. Open a new PowerShell window and re-run." }
 }
+Add-DirToPath $nodeInfo.Path
 $npmExe = Find-WorkingNpm
 if (-not $npmExe) { throw "npm not found alongside Node.js. Open a new PowerShell window and re-run." }
+Add-DirToPath $npmExe
 Write-Ok "Node.js: $($nodeInfo.Version)"
 
 $pyInfo = Find-WorkingPython
@@ -195,6 +206,7 @@ if (-not $pyInfo) {
     $pyInfo = Find-WorkingPython
     if (-not $pyInfo) { throw "Python 3.12 was installed but not yet found in PATH. Open a new PowerShell window and re-run." }
 }
+Add-DirToPath $pyInfo.Exe
 Write-Ok "Python: $($pyInfo.Version) ($($pyInfo.Exe))"
 
 # ---- 2. Clone or locate repository ------------------------------------

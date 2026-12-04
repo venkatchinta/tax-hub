@@ -19,6 +19,10 @@ $ErrorActionPreference = "Stop"
 $repoDir = Split-Path -Parent $PSScriptRoot
 $venvPython = Join-Path $repoDir ".venv\Scripts\python.exe"
 
+if (-not (Get-Command npm -ErrorAction SilentlyContinue) -and (Test-Path "C:\Program Files\nodejs\npm.cmd")) {
+    $env:Path = "C:\Program Files\nodejs;$env:Path"
+}
+
 if (-not (Test-Path $venvPython)) {
     Write-Host "Virtual environment not found at $venvPython. Run .\scripts\setup.ps1 first." -ForegroundColor Yellow
     exit 1

@@ -38,9 +38,10 @@ def _read(path: Path) -> str:
         return text
     images = pdf_text.render_pages(path, max_pages=2)
     chunks = []
+    vision_model = ollama.active_model("vision") or ollama.MODEL_VISION
     for image in images:
         try:
-            chunks.append(ollama.generate(ollama.MODEL_VISION, OCR_PROMPT, images=[image], timeout=300.0))
+            chunks.append(ollama.generate(vision_model, OCR_PROMPT, images=[image], timeout=300.0))
         except ollama.OllamaError as exc:
             log.warning("receipt OCR failed: %s", exc)
     return "\n".join(chunks).strip()

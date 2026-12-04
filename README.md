@@ -1,8 +1,10 @@
 # Tax Document Hub
 
 A local-first desktop app for collecting, reading, and verifying US tax documents.
-Every AI step runs on your own machine through Ollama. No document, figure, or
-filename is ever sent to a remote service.
+Every AI step runs on your own machine through **LM Studio**, **Ollama**,
+**llama.cpp**, **vLLM**, **Jan**, or any OpenAI-compatible server bound to
+`localhost` / `127.0.0.1`. No document, figure, or filename is ever sent to a
+remote service.
 
 **All five milestones are implemented.**
 
@@ -78,7 +80,10 @@ document or a transaction verified on its own.
 
 - **Node.js 20+**
 - **Python 3.11+**
-- **[Ollama](https://ollama.com)** with these models pulled:
+- **A local open-model server** — pick any of the built-in presets in **Model server settings** (click the model badge in the top bar):
+  - **[LM Studio](https://lmstudio.ai)** (`http://127.0.0.1:1234/v1`) — start the Local Server, load an open instruct/vision model (e.g. Qwen2.5 / Qwen2.5-VL / Gemma 3), click **Test & fetch models**, and save. Leave classification/vision blank to reuse your single loaded model.
+  - **[Ollama](https://ollama.com)** (`http://127.0.0.1:11434`, default) with these models pulled:
+  - **llama.cpp** (`:8080/v1`), **vLLM** (`:8000/v1`), **Jan** (`:1337/v1`), or any custom OpenAI-compatible server on `127.0.0.1` / `localhost` / `[::1]` (remote hosts are strictly blocked).
 
 ```bash
 ollama pull qwen2.5:7b-instruct-q4_K_M   # field extraction   (~4.5GB VRAM)
@@ -108,7 +113,11 @@ The Electron main process starts the Python sidecar automatically on a free port
 beginning at 8756 and waits for `/health` before opening a window.
 
 Optional environment variables: `TAXHUB_PYTHON` (override Python executable),
-`TAXHUB_PORT` (default `8756`), and `TAXHUB_DATA_ROOT` (default `~/Documents/TaxHub`).
+`TAXHUB_PORT` (default `8756`), `TAXHUB_DATA_ROOT` (default `~/Documents/TaxHub`),
+and `TAXHUB_LLM_PRESET` / `TAXHUB_LLM_PROVIDER` / `TAXHUB_LLM_BASE_URL` /
+`TAXHUB_LLM_EXTRACT_MODEL` / `TAXHUB_LLM_CLASSIFY_MODEL` /
+`TAXHUB_LLM_VISION_MODEL` / `TAXHUB_LLM_EMBED_MODEL` (initial local model defaults
+before saving via the UI).
 
 ### Enable local privacy Git hooks
 
@@ -141,7 +150,7 @@ The expense review queue is built for speed:
 ### Tests
 
 ```bash
-npm run test:python             # 196 tests, no Ollama required
+npm run test:python             # 201 tests, no local model server required
 python scripts/privacy_check.py --mode repo
 ```
 
@@ -181,7 +190,7 @@ incoming ETH transfer with the Crypto.com withdrawal.
 Electron main  ──spawns──▶  Python sidecar (FastAPI, 127.0.0.1)
      │                            │
      │                            ├── SQLite  (app.db)
-   React UI  ──HTTP──────────────▶├── Ollama  (127.0.0.1:11434)
+   React UI  ──HTTP──────────────▶├── Local LLM (LM Studio :1234 / Ollama :11434 / llama.cpp)
    (Vite +                        └── filesystem (Documents/TaxHub)
     Tailwind)
 ```
@@ -189,8 +198,9 @@ Electron main  ──spawns──▶  Python sidecar (FastAPI, 127.0.0.1)
 | Path | What lives there |
 |---|---|
 | `electron/` | Main process, preload bridge, sidecar lifecycle |
-| `renderer/` | React UI — Setup, Dashboard, DocumentReview, RentalExpenses, ScheduleESummary, Crypto, Carryforwards, Issues, Package |
+| `renderer/` | React UI — Setup, Dashboard, DocumentReview, RentalExpenses, ScheduleESummary, Crypto, Carryforwards, Issues, Package, ModelSettingsModal |
 | `python/server.py` | FastAPI routes |
+| `python/llm/` | Pluggable local-only LLM backends (LM Studio / OpenAI-compatible + native Ollama) with strict loopback URL enforcement |
 | `python/pipeline.py` | Document ingestion: hash → read → classify → extract → validate → file → embed |
 | `python/carryforwards.py` | Deterministic multi-year loss carryforwards & MACRS rental depreciation schedules |
 | `python/extractors/` | PDF text, vision fallback, Ollama extraction, validators |
@@ -405,7 +415,9 @@ why the summary and your bank statements can differ and still both be right.
 
 | Method | Path | |
 |---|---|---|
-| GET | `/health` | Ollama reachability, missing models, embedding status, schema version |
+| GET | `/health` | Active local LLM reachability, missing models, embedding status, schema version |
+| GET/PUT | `/settings/llm` | View or save local model server settings (LM Studio, Ollama, llama.cpp, vLLM, Jan; loopback-only) |
+| POST | `/settings/llm/test` | Probe a candidate local model server URL and discover loaded models without saving |
 | GET | `/doc-types` | Supported document types |
 | GET | `/years` | Configured tax years and default active year |
 | GET/PUT | `/years/{year}/profile` | Tax profile; saving regenerates the checklist |

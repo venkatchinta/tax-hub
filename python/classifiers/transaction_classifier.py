@@ -69,8 +69,9 @@ def classify_batch(transactions: list[dict]) -> list[dict]:
         parsed: dict[int, dict] = {}
 
         try:
+            classify_model = ollama.active_model("classify") or ollama.MODEL_CLASSIFY
             raw = ollama.generate(
-                ollama.MODEL_CLASSIFY,
+                classify_model,
                 _prompt(batch),
                 system=SYSTEM,
                 fmt="json",

@@ -71,11 +71,12 @@ class OllamaExtractor(DocumentExtractor):
             return text, False
 
         transcribed: list[str] = []
+        vision_model = ollama.active_model("vision") or ollama.MODEL_VISION
         for image in images:
             try:
                 transcribed.append(
                     ollama.generate(
-                        ollama.MODEL_VISION, OCR_PROMPT, images=[image], timeout=300.0
+                        vision_model, OCR_PROMPT, images=[image], timeout=300.0
                     )
                 )
             except ollama.OllamaError as exc:
@@ -88,9 +89,10 @@ class OllamaExtractor(DocumentExtractor):
             f"Document text:\n---\n{text[:4000]}\n---\n\n"
             'Respond as: {"doc_type": "...", "confidence": 0.0, "payer_name": "..."}'
         )
+        classify_model = ollama.active_model("classify") or ollama.MODEL_CLASSIFY
         try:
             raw = ollama.generate(
-                ollama.MODEL_CLASSIFY, prompt, system=CLASSIFY_SYSTEM, fmt="json", timeout=60.0
+                classify_model, prompt, system=CLASSIFY_SYSTEM, fmt="json", timeout=60.0
             )
             data = ollama.parse_json_response(raw)
         except Exception as exc:
@@ -111,6 +113,7 @@ class OllamaExtractor(DocumentExtractor):
     def extract(self, text: str, doc_type: str) -> ExtractionResult:
         model_cls = schema_for(doc_type)
         json_schema = model_cls.model_json_schema()
+        extract_model = ollama.active_model("extract") or ollama.MODEL_EXTRACT
         prompt = (
             f"Document type: {doc_type}\n\n"
             f"Extract these fields:\n{json.dumps(json_schema.get('properties', {}), indent=2)}\n\n"
@@ -122,14 +125,14 @@ class OllamaExtractor(DocumentExtractor):
         ):
             try:
                 raw = ollama.generate(
-                    ollama.MODEL_EXTRACT, prompt, system=system, fmt=json_schema, timeout=240.0
+                    extract_model, prompt, system=system, fmt=json_schema, timeout=240.0
                 )
-                parsed = model_cls.model_validate_json(raw)
+                parsed = model_cls.model_validate(ollama.parse_json_response(raw))
                 return ExtractionResult(
                     doc_type=doc_type,
                     fields=parsed.model_dump(),
                     confidence=_field_fill_ratio(parsed),
-                    model_used=ollama.MODEL_EXTRACT,
+                    model_used=extract_model,
                     raw_text=text[:MAX_RAW_TEXT_STORED],
                 )
             except Exception as exc:
@@ -140,7 +143,7 @@ class OllamaExtractor(DocumentExtractor):
             doc_type=doc_type,
             fields={"_extraction_error": last_error},
             confidence=0.0,
-            model_used=ollama.MODEL_EXTRACT,
+            model_used=extract_model,
             raw_text=text[:MAX_RAW_TEXT_STORED],
             error=last_error,
         )

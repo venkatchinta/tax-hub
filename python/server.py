@@ -30,6 +30,7 @@ from issues import engine as issues_engine, snapshot as snapshots  # noqa: E402
 from output import package as output_package  # noqa: E402
 from output.package import NotReadyError  # noqa: E402
 from crypto.parsers import CryptoParseError  # noqa: E402
+import llm  # noqa: E402
 import ollama_client as ollama  # noqa: E402
 import pipeline  # noqa: E402
 import receipts as receipts_module  # noqa: E402
@@ -67,22 +68,27 @@ def startup(data_root: Path) -> None:
     conn = connection.connect(DATA_ROOT / "app.db")
     connection.migrate(conn)
 
+    cfg = llm.load_config_from_db(conn)
+
     # Guard against mixing vector spaces if the embed model ever changes.
     stored = connection.get_setting(conn, "embed_model")
-    if stored and stored != ollama.MODEL_EMBED:
-        log.warning("embedding model changed %s -> %s; rebuilding vectors", stored, ollama.MODEL_EMBED)
+    if stored and cfg.embed_model and stored != cfg.embed_model:
+        log.warning("embedding model changed %s -> %s; rebuilding vectors", stored, cfg.embed_model)
         connection.reset_vector_space(conn)
-    connection.set_setting(conn, "embed_model", ollama.MODEL_EMBED)
+    if cfg.embed_model:
+        connection.set_setting(conn, "embed_model", cfg.embed_model)
 
 
 # ---- health ------------------------------------------------------------
 
 @app.get("/health")
 def health() -> dict:
-    status = ollama.health()
+    status = llm.health()
     embeddings = EmbeddingService(conn)
+    embed_model = status["resolved_models"].get("embed") or ""
     return {
         "status": "ok" if status["reachable"] and not status["models_missing"] else "setup_required",
+        "llm": status,
         "ollama": {
             "reachable": status["reachable"],
             "models_available": status["models_available"],
@@ -90,8 +96,8 @@ def health() -> dict:
         },
         "embeddings": {
             "enabled": embeddings.enabled(),
-            "model": ollama.MODEL_EMBED,
-            "dim": connection.EMBED_DIM,
+            "model": embed_model or None,
+            "dim": connection.get_embed_dim(conn),
             "vec_extension": connection.vec_available(),
         },
         "db_schema_version": conn.execute(
@@ -986,6 +992,74 @@ def rollover_depreciation(year: int) -> dict:
     if not repo.get_profile(conn, year):
         raise HTTPException(400, f"Set up a profile for {year} first.")
     return cf.rollover_depreciation_assets(conn, year)
+
+
+# =======================================================================
+# Track E — Pluggable local open-model server settings
+# =======================================================================
+
+class LLMSettingsBody(BaseModel):
+    provider: str = "ollama"
+    preset: str = "ollama"
+    base_url: str
+    extract_model: str = ""
+    classify_model: str = ""
+    vision_model: str = ""
+    embed_model: str = ""
+    api_key: str = ""
+
+
+def _build_llm_config(body: LLMSettingsBody) -> llm.LLMConfig:
+    api_key = body.api_key
+    if api_key == "••••••••":
+        api_key = llm.get_config().api_key
+    try:
+        return llm.LLMConfig(
+            provider=body.provider,
+            preset=body.preset,
+            base_url=body.base_url,
+            extract_model=body.extract_model,
+            classify_model=body.classify_model,
+            vision_model=body.vision_model,
+            embed_model=body.embed_model,
+            api_key=api_key,
+        )
+    except (llm.LoopbackViolationError, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/settings/llm")
+def get_llm_settings() -> dict:
+    cfg = llm.get_config()
+    return {
+        "config": cfg.to_dict(redact_api_key=True),
+        "presets": list(llm.PRESETS.values()),
+        "status": llm.health(cfg),
+    }
+
+
+@app.put("/settings/llm")
+def save_llm_settings(body: LLMSettingsBody) -> dict:
+    prev = llm.get_config()
+    cfg = _build_llm_config(body)
+    llm.save_config_to_db(conn, cfg)
+
+    # If the embedding model changed, clear old vectors so spaces never mix.
+    if prev.embed_model != cfg.embed_model:
+        connection.reset_vector_space(conn)
+        if cfg.embed_model:
+            connection.set_setting(conn, "embed_model", cfg.embed_model)
+
+    return {
+        "config": cfg.to_dict(redact_api_key=True),
+        "status": llm.health(cfg),
+    }
+
+
+@app.post("/settings/llm/test")
+def test_llm_settings(body: LLMSettingsBody) -> dict:
+    cfg = _build_llm_config(body)
+    return llm.health(cfg)
 
 
 def main() -> None:

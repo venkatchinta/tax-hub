@@ -55,13 +55,26 @@ try {
         exit $LASTEXITCODE
     }
 
-    # Ensure Electron binary was downloaded (newer npm skips postinstall scripts by default).
+    # Ensure Electron binary was downloaded & extracted (works around npm allowScripts and Node 26 extract-zip bug).
     $electronPathTxt = Join-Path $repoDir "node_modules\electron\path.txt"
+    $electronDistDir = Join-Path $repoDir "node_modules\electron\dist"
     $electronInstaller = Join-Path $repoDir "node_modules\electron\install.js"
     if (-not (Test-Path $electronPathTxt) -and (Test-Path $electronInstaller)) {
         Write-Host "Downloading Electron desktop runtime binary (one-time)..." -ForegroundColor Cyan
         & node $electronInstaller
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if (-not (Test-Path $electronPathTxt)) {
+            $cacheRoot = Join-Path $env:LOCALAPPDATA "electron\Cache"
+            $cachedZip = if (Test-Path $cacheRoot) {
+                Get-ChildItem $cacheRoot -Recurse -Filter "electron-v*-win32-*.zip" -ErrorAction SilentlyContinue |
+                    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            } else { $null }
+            if ($cachedZip) {
+                Write-Host "Extracting cached Electron archive..." -ForegroundColor Cyan
+                & $venvPython -c "import zipfile, pathlib, sys; z = zipfile.ZipFile(sys.argv[1]); z.extractall(sys.argv[2]); pathlib.Path(sys.argv[3]).write_text('electron.exe', encoding='utf-8')" $cachedZip.FullName $electronDistDir $electronPathTxt
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+        }
     }
 
     Write-Host "Starting Tax Document Hub (Python: $venvPython)..." -ForegroundColor Green

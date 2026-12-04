@@ -275,13 +275,30 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "npm install failed." }
 
     # Newer npm releases (Node 24+/26+) skip dependency postinstall scripts by default,
-    # leaving Electron's binary undownloaded. Run electron/esbuild install scripts if needed.
+    # and Node 26+ hits a stream bug in extract-zip@2 where install.js downloads the zip
+    # to cache but exits before extracting. Fall back to Python zipfile extraction if needed.
     $electronPathTxt = Join-Path $repoDir "node_modules\electron\path.txt"
+    $electronDistDir = Join-Path $repoDir "node_modules\electron\dist"
     $electronInstaller = Join-Path $repoDir "node_modules\electron\install.js"
     if (-not (Test-Path $electronPathTxt) -and (Test-Path $electronInstaller)) {
         Write-Host "  Downloading Electron desktop runtime binary..."
         & $nodeInfo.Path $electronInstaller
         if ($LASTEXITCODE -ne 0) { throw "Electron binary download failed." }
+        if (-not (Test-Path $electronPathTxt)) {
+            $cacheRoot = Join-Path $env:LOCALAPPDATA "electron\Cache"
+            $cachedZip = if (Test-Path $cacheRoot) {
+                Get-ChildItem $cacheRoot -Recurse -Filter "electron-v*-win32-*.zip" -ErrorAction SilentlyContinue |
+                    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            } else { $null }
+            if (-not $cachedZip) {
+                throw "Electron install.js did not produce path.txt and no cached zip was found."
+            }
+            Write-Host "  Extracting cached Electron archive with Python zipfile..."
+            & $venvPython -c "import zipfile, pathlib, sys; z = zipfile.ZipFile(sys.argv[1]); z.extractall(sys.argv[2]); pathlib.Path(sys.argv[3]).write_text('electron.exe', encoding='utf-8')" $cachedZip.FullName $electronDistDir $electronPathTxt
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $electronPathTxt)) {
+                throw "Failed to extract Electron binary archive."
+            }
+        }
     }
 
     $esbuildInstaller = Join-Path $repoDir "renderer\node_modules\esbuild\install.js"

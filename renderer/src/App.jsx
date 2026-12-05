@@ -9,7 +9,7 @@ import Crypto from './pages/Crypto';
 import Carryforwards from './pages/Carryforwards';
 import Issues from './pages/Issues';
 import Package from './pages/Package';
-import ModelSettingsModal from './components/ModelSettingsModal';
+import Settings from './pages/Settings';
 
 export default function App() {
   const [health, setHealth] = useState(null);
@@ -24,7 +24,6 @@ export default function App() {
   const [hasRentals, setHasRentals] = useState(false);
   const [hasCrypto, setHasCrypto] = useState(false);
   const [gate, setGate] = useState(null);
-  const [showModels, setShowModels] = useState(false);
 
   const loadYear = useCallback(async (activeYear, forceDashboard = false) => {
     setYear(activeYear);
@@ -92,8 +91,14 @@ export default function App() {
       <header className="flex items-center justify-between border-b border-rule bg-ink px-6 py-2.5">
         <div className="flex items-baseline gap-3">
           <span className="text-[14px] font-medium tracking-tight text-paper">Tax Document Hub</span>
-          <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-paper/40">
-            local only
+          <span
+            className={`font-mono text-[10px] uppercase tracking-[0.16em] ${
+              health?.llm?.is_cloud ? 'text-amber' : 'text-paper/40'
+            }`}
+          >
+            {health?.llm?.is_cloud
+              ? (health?.llm?.hybrid_local_enabled ? 'hybrid cloud' : 'cloud opt-in')
+              : 'local only'}
           </span>
         </div>
         <nav className="flex gap-1">
@@ -104,6 +109,7 @@ export default function App() {
             ['carryforwards', 'Carryforwards'],
             ['issues', gate?.blockers ? `Issues (${gate.blockers})` : 'Issues'],
             ['package', 'Package'],
+            ['settings', 'Settings'],
           ].map(([value, label]) => (
             <button
               key={value}
@@ -125,17 +131,21 @@ export default function App() {
             const llm = health?.llm || health?.ollama;
             const missingCount = llm?.models_missing?.length || 0;
             const label = health?.llm?.label || 'Model server';
+            const isCloud = Boolean(health?.llm?.is_cloud);
             const ok = Boolean(llm?.reachable) && missingCount === 0;
             return (
               <button
-                onClick={() => setShowModels(true)}
-                title="Configure local model server (LM Studio, Ollama, llama.cpp, vLLM, Jan)"
+                onClick={() => setView('settings')}
+                title="Open Settings to configure LM Studio, Ollama, Google Gemini, or Anthropic Claude"
                 className={`rounded-sm border px-2 py-1 font-mono text-[10px] uppercase tracking-[0.1em] transition-colors ${
-                  ok
-                    ? 'border-paper/20 text-paper/75 hover:border-paper/40 hover:text-paper'
-                    : 'border-amber/50 text-amber hover:border-amber'
+                  isCloud
+                    ? 'border-amber/60 text-amber hover:border-amber'
+                    : ok
+                      ? 'border-paper/20 text-paper/75 hover:border-paper/40 hover:text-paper'
+                      : 'border-amber/50 text-amber hover:border-amber'
                 }`}
               >
+                {isCloud ? 'CLOUD · ' : ''}
                 {label}
                 {!llm?.reachable
                   ? ' · offline'
@@ -178,7 +188,7 @@ export default function App() {
             currentCalendarYear={currentCalendarYear}
             health={health}
             onSaved={() => boot(year)}
-            onOpenModelSettings={() => setShowModels(true)}
+            onOpenModelSettings={() => setView('settings')}
           />
         )}
         {view === 'dashboard' && (
@@ -223,14 +233,10 @@ export default function App() {
             }}
           />
         )}
+        {view === 'settings' && (
+          <Settings onSaved={() => boot(year)} />
+        )}
       </main>
-
-      {showModels && (
-        <ModelSettingsModal
-          onClose={() => setShowModels(false)}
-          onSaved={() => boot(year)}
-        />
-      )}
     </div>
   );
 }

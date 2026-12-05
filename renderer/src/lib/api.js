@@ -267,13 +267,15 @@ export const api = {
   rolloverDepreciation: (year) =>
     request(`/years/${year}/depreciation/rollover`, { method: 'POST' }),
 
-  // ---- Track E: pluggable local open-model server settings ----
+  // ---- Track E / Settings: pluggable LLM connector settings ----
 
   llmSettings: () => request('/settings/llm'),
   saveLlmSettings: (body) =>
     request('/settings/llm', { method: 'PUT', body: JSON.stringify(body) }),
   testLlmSettings: (body) =>
     request('/settings/llm/test', { method: 'POST', body: JSON.stringify(body) }),
+  clearLlmApiKey: (provider) =>
+    request(`/settings/llm/api-key/${encodeURIComponent(provider)}`, { method: 'DELETE' }),
 
   async packageFileUrl(packageId, filename) {
     const base = await baseUrl();

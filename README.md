@@ -80,10 +80,15 @@ document or a transaction verified on its own.
 
 - **Node.js 20+**
 - **Python 3.11+**
-- **A local open-model server** — pick any of the built-in presets in **Model server settings** (click the model badge in the top bar):
-  - **[LM Studio](https://lmstudio.ai)** (`http://127.0.0.1:1234/v1`) — start the Local Server, load an open instruct/vision model (e.g. Qwen2.5 / Qwen2.5-VL / Gemma 3), click **Test & fetch models**, and save. Leave classification/vision blank to reuse your single loaded model.
-  - **[Ollama](https://ollama.com)** (`http://127.0.0.1:11434`, default) with these models pulled:
-  - **llama.cpp** (`:8080/v1`), **vLLM** (`:8000/v1`), **Jan** (`:1337/v1`), or any custom OpenAI-compatible server on `127.0.0.1` / `localhost` / `[::1]` (remote hosts are strictly blocked).
+- **An LLM provider** — configure anytime in the **Settings** tab:
+  - **Local open-model servers (default, 100% on-device):**
+    - **[LM Studio](https://lmstudio.ai)** (`http://127.0.0.1:1234/v1`) — start the Local Server, load an open instruct/vision model (e.g. Qwen2.5 / Qwen2.5-VL / Gemma 3), click **Test & fetch models**, and save. Leave classification/vision blank to reuse your single loaded model.
+    - **[Ollama](https://ollama.com)** (`http://127.0.0.1:11434`, default) with the models below pulled.
+    - **llama.cpp** (`:8080/v1`), **vLLM** (`:8000/v1`), **Jan** (`:1337/v1`), or any custom OpenAI-compatible server on `127.0.0.1` / `localhost` / `[::1]` (non-loopback hosts are strictly blocked).
+  - **Opt-in Cloud APIs & Hybrid Mode:**
+    - **Google Gemini** (`google-genai` SDK with `store=False`, no server-side retention) and **Anthropic Claude** (`Messages API`).
+    - API keys live exclusively in your **OS Keychain** (`keyring` — Windows Credential Manager / macOS Keychain / Linux Secret Service) or environment variables (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`) — never stored in plain text in `app.db`.
+    - Includes an automatic **pre-send PII redaction shield** (SSNs, IRS IP PINs, bank routing/account numbers, plus optional custom terms) and **Hybrid Mode** to keep scanned page OCR & semantic embeddings 100% local while using Gemini/Claude only for redacted text extraction.
 
 ```bash
 ollama pull qwen2.5:7b-instruct-q4_K_M   # field extraction   (~4.5GB VRAM)
@@ -181,7 +186,7 @@ The expense review queue is built for speed:
 ### Tests
 
 ```bash
-npm run test:python             # 205 tests, no local model server required
+npm run test:python             # 210 tests, no local model server required
 python scripts/privacy_check.py --mode repo
 ```
 
@@ -229,9 +234,9 @@ Electron main  ──spawns──▶  Python sidecar (FastAPI, 127.0.0.1)
 | Path | What lives there |
 |---|---|
 | `electron/` | Main process, preload bridge, sidecar lifecycle |
-| `renderer/` | React UI — Setup, Dashboard, DocumentReview, RentalExpenses, ScheduleESummary, Crypto, Carryforwards, Issues, Package, ModelSettingsModal |
+| `renderer/` | React UI — Setup, Dashboard, DocumentReview, RentalExpenses, ScheduleESummary, Crypto, Carryforwards, Issues, Package, Settings |
 | `python/server.py` | FastAPI routes |
-| `python/llm/` | Pluggable local-only LLM backends (LM Studio / OpenAI-compatible + native Ollama) with strict loopback URL enforcement |
+| `python/llm/` | Pluggable LLM backends (LM Studio, Ollama, llama.cpp, vLLM, Jan + opt-in Google Gemini & Anthropic Claude), OS keyring secrets, PII redaction, and hybrid routing |
 | `python/pipeline.py` | Document ingestion: hash → read → classify → extract → validate → file → embed |
 | `python/carryforwards.py` | Deterministic multi-year loss carryforwards & MACRS rental depreciation schedules |
 | `python/extractors/` | PDF text, vision fallback, Ollama extraction, validators |
@@ -449,8 +454,9 @@ why the summary and your bank statements can differ and still both be right.
 | Method | Path | |
 |---|---|---|
 | GET | `/health` | Active local LLM reachability, missing models, embedding status, schema version |
-| GET/PUT | `/settings/llm` | View or save local model server settings (LM Studio, Ollama, llama.cpp, vLLM, Jan; loopback-only) |
-| POST | `/settings/llm/test` | Probe a candidate local model server URL and discover loaded models without saving |
+| GET/PUT | `/settings/llm` | View or save LLM connector settings (local servers + opt-in Google Gemini / Anthropic Claude, hybrid routing, PII redaction) |
+| POST | `/settings/llm/test` | Probe a candidate provider/URL/key and discover available models without saving |
+| DELETE | `/settings/llm/api-key/{provider}` | Remove a stored cloud API key from the OS keychain |
 | GET | `/doc-types` | Supported document types |
 | GET | `/years` | Configured tax years and default active year |
 | GET/PUT | `/years/{year}/profile` | Tax profile; saving regenerates the checklist |

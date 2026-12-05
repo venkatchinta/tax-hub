@@ -1001,26 +1001,47 @@ def rollover_depreciation(year: int) -> dict:
 
 
 # =======================================================================
-# Track E — Pluggable local open-model server settings
+# LLM connector settings (Local open-model servers + opt-in Cloud & Hybrid)
 # =======================================================================
 
 class LLMSettingsBody(BaseModel):
     provider: str = "ollama"
     preset: str = "ollama"
-    base_url: str
+    base_url: str = llm.DEFAULT_OLLAMA_URL
     extract_model: str = ""
     classify_model: str = ""
     vision_model: str = ""
     embed_model: str = ""
     api_key: str = ""
+    clear_api_key: bool = False
+    cloud_consent_accepted: bool = False
+    redact_pii_for_cloud: bool = True
+    custom_redaction_terms: list[str] = []
+    hybrid_local_enabled: bool = False
+    hybrid_local_vision: bool = True
+    hybrid_local_embed: bool = True
+    local_fallback_provider: str = "openai_compatible"
+    local_fallback_preset: str = "lmstudio"
+    local_fallback_base_url: str = llm.DEFAULT_LMSTUDIO_URL
+    local_fallback_vision_model: str = ""
+    local_fallback_embed_model: str = ""
 
 
-def _build_llm_config(body: LLMSettingsBody) -> llm.LLMConfig:
-    api_key = body.api_key
-    if api_key == "••••••••":
-        api_key = llm.get_config().api_key
+def _build_llm_config(body: LLMSettingsBody, keep_local_key: bool = True) -> tuple[llm.LLMConfig, str | None]:
+    raw_key = (body.api_key or "").strip()
+    is_masked = raw_key == "••••••••"
+    is_cloud = (body.provider or "").strip().lower() in llm.CLOUD_PROVIDERS
+
+    if is_cloud:
+        # Cloud keys never live inside LLMConfig / SQLite; pass fresh key only as transient override.
+        local_key = ""
+        transient_key = None if (not raw_key or is_masked) else raw_key
+    else:
+        local_key = llm.get_config().api_key if (is_masked and keep_local_key) else raw_key
+        transient_key = None if (not raw_key or is_masked) else raw_key
+
     try:
-        return llm.LLMConfig(
+        cfg = llm.LLMConfig(
             provider=body.provider,
             preset=body.preset,
             base_url=body.base_url,
@@ -1028,10 +1049,29 @@ def _build_llm_config(body: LLMSettingsBody) -> llm.LLMConfig:
             classify_model=body.classify_model,
             vision_model=body.vision_model,
             embed_model=body.embed_model,
-            api_key=api_key,
+            api_key=local_key,
+            cloud_consent_accepted=body.cloud_consent_accepted,
+            redact_pii_for_cloud=body.redact_pii_for_cloud,
+            custom_redaction_terms=body.custom_redaction_terms,
+            hybrid_local_enabled=body.hybrid_local_enabled,
+            hybrid_local_vision=body.hybrid_local_vision,
+            hybrid_local_embed=body.hybrid_local_embed,
+            local_fallback_provider=body.local_fallback_provider,
+            local_fallback_preset=body.local_fallback_preset,
+            local_fallback_base_url=body.local_fallback_base_url,
+            local_fallback_vision_model=body.local_fallback_vision_model,
+            local_fallback_embed_model=body.local_fallback_embed_model,
         )
     except (llm.LoopbackViolationError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from exc
+    return cfg, transient_key
+
+
+def _all_key_statuses() -> dict[str, dict]:
+    return {
+        prov: llm.key_status(prov)
+        for prov in ("google_gemini", "anthropic", "openai_compatible")
+    }
 
 
 @app.get("/settings/llm")
@@ -1041,31 +1081,60 @@ def get_llm_settings() -> dict:
         "config": cfg.to_dict(redact_api_key=True),
         "presets": list(llm.PRESETS.values()),
         "status": llm.health(cfg),
+        "key_statuses": _all_key_statuses(),
+        "keyring_available": llm.keyring_available(),
+        "model_usage": llm.MODEL_USAGE_STEPS,
     }
 
 
 @app.put("/settings/llm")
 def save_llm_settings(body: LLMSettingsBody) -> dict:
     prev = llm.get_config()
-    cfg = _build_llm_config(body)
+    cfg, fresh_key = _build_llm_config(body)
+
+    if cfg.is_cloud and not cfg.cloud_consent_accepted:
+        raise HTTPException(
+            400,
+            "Explicit opt-in consent is required before enabling a cloud model provider.",
+        )
+
+    if body.clear_api_key:
+        llm.delete_api_key(cfg.provider)
+    elif cfg.is_cloud and fresh_key:
+        try:
+            llm.set_api_key(cfg.provider, fresh_key)
+        except llm.KeyringUnavailableError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     llm.save_config_to_db(conn, cfg)
 
-    # If the embedding model changed, clear old vectors so spaces never mix.
-    if prev.embed_model != cfg.embed_model:
+    prev_embed = llm.active_model_for("embed", prev)
+    next_embed = llm.active_model_for("embed", cfg)
+    if prev_embed != next_embed:
         connection.reset_vector_space(conn)
-        if cfg.embed_model:
-            connection.set_setting(conn, "embed_model", cfg.embed_model)
+        if next_embed:
+            connection.set_setting(conn, "embed_model", next_embed)
 
     return {
         "config": cfg.to_dict(redact_api_key=True),
         "status": llm.health(cfg),
+        "key_statuses": _all_key_statuses(),
+        "keyring_available": llm.keyring_available(),
     }
 
 
 @app.post("/settings/llm/test")
 def test_llm_settings(body: LLMSettingsBody) -> dict:
-    cfg = _build_llm_config(body)
-    return llm.health(cfg)
+    cfg, transient_key = _build_llm_config(body)
+    return llm.health(cfg, api_key_override=transient_key)
+
+
+@app.delete("/settings/llm/api-key/{provider}")
+def clear_llm_api_key(provider: str) -> dict:
+    if provider not in ("google_gemini", "anthropic", "openai_compatible"):
+        raise HTTPException(400, f"Unknown provider '{provider}'.")
+    llm.delete_api_key(provider)
+    return {"cleared": provider, "key_statuses": _all_key_statuses()}
 
 
 def main() -> None:

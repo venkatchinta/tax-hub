@@ -34,6 +34,7 @@ from output import package as output_package  # noqa: E402
 from output.package import NotReadyError  # noqa: E402
 from crypto.parsers import CryptoParseError  # noqa: E402
 import llm  # noqa: E402
+import mcp_hub  # noqa: E402
 import ollama_client as ollama  # noqa: E402
 import pipeline  # noqa: E402
 import receipts as receipts_module  # noqa: E402
@@ -1405,6 +1406,129 @@ def put_auth_settings(body: AuthSettingsBody) -> dict:
         new_key=result["new_key"],
     )
     return {"status": auth.status(conn), "migration": migration}
+
+
+# =======================================================================
+# MCP Connectors & Curated Marketplace (Preview-Before-Import YTD Sync)
+# =======================================================================
+
+class MCPConnectorBody(BaseModel):
+    id: str = ""
+    name: str
+    transport: str = "stdio"
+    enabled: bool = True
+    read_only: bool = True
+    command: str = ""
+    args: list[str] = []
+    cwd: str | None = None
+    env_keys: list[str] = []
+    url: str = ""
+    allow_remote: bool = False
+    remote_consent_accepted: bool = False
+    catalog_id: str | None = None
+    source_label: str = ""
+    country_code: str = "US"
+    notes: str = ""
+    secrets: dict[str, str] = {}
+
+
+class MCPPreviewBody(BaseModel):
+    tax_year: int
+    month: str | None = None
+
+
+class MCPCommitYTDBody(BaseModel):
+    snapshot: dict
+
+
+@app.get("/mcp/catalog")
+def get_mcp_catalog() -> dict:
+    return {"catalog": mcp_hub.get_marketplace_catalog()}
+
+
+@app.get("/mcp/connectors")
+def get_mcp_connectors() -> dict:
+    connectors = mcp_hub.load_connectors(conn)
+    return {
+        "connectors": [
+            {**c.to_dict(), "secrets": mcp_hub.connector_secret_status(c)}
+            for c in connectors
+        ]
+    }
+
+
+@app.post("/mcp/connectors")
+def save_mcp_connector(body: MCPConnectorBody) -> dict:
+    try:
+        connector = mcp_hub.MCPConnector(
+            id=body.id or body.name,
+            name=body.name,
+            transport=body.transport,
+            enabled=body.enabled,
+            read_only=body.read_only,
+            command=body.command,
+            args=body.args,
+            cwd=body.cwd,
+            env_keys=body.env_keys,
+            url=body.url,
+            allow_remote=body.allow_remote,
+            remote_consent_accepted=body.remote_consent_accepted,
+            catalog_id=body.catalog_id,
+            source_label=body.source_label,
+            country_code=body.country_code,
+            notes=body.notes,
+        )
+    except (mcp_hub.MCPSecurityError, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    for key_name, secret_val in (body.secrets or {}).items():
+        cleaned = (secret_val or "").strip()
+        if not cleaned or cleaned == "••••••••":
+            continue
+        try:
+            mcp_hub.set_connector_secret(connector.id, key_name, cleaned)
+        except llm.KeyringUnavailableError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    saved = mcp_hub.upsert_connector(conn, connector)
+    return {
+        "connector": {**saved.to_dict(), "secrets": mcp_hub.connector_secret_status(saved)}
+    }
+
+
+@app.delete("/mcp/connectors/{connector_id}")
+def remove_mcp_connector(connector_id: str) -> dict:
+    deleted = mcp_hub.delete_connector(conn, connector_id)
+    if not deleted:
+        raise HTTPException(404, f"MCP connector '{connector_id}' not found.")
+    return {"deleted": connector_id}
+
+
+@app.post("/mcp/connectors/{connector_id}/test")
+def test_mcp_connector(connector_id: str) -> dict:
+    connector = mcp_hub.get_connector(conn, connector_id)
+    if not connector:
+        raise HTTPException(404, f"MCP connector '{connector_id}' not found.")
+    return mcp_hub.probe_connector(connector)
+
+
+@app.post("/mcp/connectors/{connector_id}/preview-ytd")
+def preview_mcp_ytd(connector_id: str, body: MCPPreviewBody) -> dict:
+    connector = mcp_hub.get_connector(conn, connector_id)
+    if not connector:
+        raise HTTPException(404, f"MCP connector '{connector_id}' not found.")
+    try:
+        return mcp_hub.preview_ytd_import(connector, body.tax_year, month=body.month)
+    except (mcp_hub.MCPClientError, mcp_hub.MCPSecurityError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/years/{year}/mcp/import-ytd")
+def commit_mcp_ytd(year: int, body: MCPCommitYTDBody) -> dict:
+    try:
+        return mcp_hub.commit_ytd_import(conn, year, body.snapshot)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 def main() -> None:

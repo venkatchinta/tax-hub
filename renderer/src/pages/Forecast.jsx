@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../lib/api';
+import MCPIntegrationsPanel from '../components/MCPIntegrationsPanel';
 import { Button, Empty, Notice } from '../components/Primitives';
 
 function money(value, symbol = '$', code = 'USD') {
@@ -13,7 +14,7 @@ function money(value, symbol = '$', code = 'USD') {
   return n < 0 ? `-${symbol}${formatted}` : `${symbol}${formatted}`;
 }
 
-export default function Forecast({ year, onOpenSetup }) {
+export default function Forecast({ year, onOpenSetup, onOpenSettings }) {
   const [annualize, setAnnualize] = useState(true);
   const [countryOverride, setCountryOverride] = useState('');
   const [data, setData] = useState(null);
@@ -640,6 +641,13 @@ export default function Forecast({ year, onOpenSetup }) {
             </form>
 
             <div className="space-y-6">
+              <MCPIntegrationsPanel
+                year={year}
+                compact
+                onImported={load}
+                onOpenSettings={onOpenSettings}
+              />
+
               <form onSubmit={uploadCsv} className="space-y-3 rounded-sm border border-rule bg-paper p-5">
                 <h2 className="font-mono text-[11px] uppercase tracking-[0.14em] text-ink/55">
                   Upload Robinhood / Broker YTD Activity CSV

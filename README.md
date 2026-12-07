@@ -65,6 +65,11 @@ remote service.
 19. **Pluggable jurisdiction rules (`python/tax_rules/`)**: Phase 1 ships with **USA** (`US`, Jan–Dec USD, federal brackets + LTCG stacking + Form 8959/8960 + optional effective state tax rate % + IRS Safe Harbor & Q1–Q4 1040-ES) and **India** (`IN`, Apr–Mar INR, side-by-side New Regime Sec. 115BAC vs. Old Regime 80C/80D/HRA, STCG Sec. 111A / LTCG Sec. 112A, 4% cess, and Sec. 234B/234C Advance Tax installments), plus India checklists (`in_form16`, `in_capital_gains`, `in_ais_26as`, `in_itr`).
 20. **Monthly YTD Statements & Forecast (`Forecast` tab)**: Track monthly paystubs (`paystub`) and brokerage statements (`monthly_brokerage_statement`), or upload a mid-year **Robinhood / broker Activity CSV** to compute FIFO realized ST/LT P&L, dividends, and interest into monthly YTD snapshots alongside quarterly estimated / advance tax payments and a next-year tax outlook.
 
+**MCP Integrations & Curated Marketplace**
+
+21. **Extensible Local MCP Connectors (`Settings` & `Forecast`)**: Connect local `stdio` commands or loopback HTTP/SSE MCP servers (`127.0.0.1` enforced by default; remote endpoints blocked unless HTTPS + explicit opt-in consent). Secrets live exclusively in your OS Keychain (`keyring`), never in `app.db`.
+22. **Preview-Before-Import YTD Contract & Starter Server**: Supports read-only `fetch_ytd_pnl`, `fetch_dividends_interest`, and `fetch_statements` tools (including [scripts/mcp_broker_template.py](scripts/mcp_broker_template.py) for local Robinhood/broker CSVs or `--demo` mode) and a curated catalog featuring local Filesystem/SQLite MCPs and Marketplace plugins (`gdrive`, `gmail`, `gsheets`, `zohobooks-antigravity`, `stripe`, `dropbox`, `notion`). Nothing writes to SQLite until you explicitly confirm the preview.
+
 Nothing counts toward your return until you confirm it. The app never marks a
 document or a transaction verified on its own.
 

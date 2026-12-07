@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
+import MCPIntegrationsPanel from '../components/MCPIntegrationsPanel';
 import { Button, Notice } from '../components/Primitives';
 
 const LOCAL_FALLBACK_PRESETS = [
@@ -25,7 +26,7 @@ function Section({ n, title, description, children }) {
   );
 }
 
-export default function Settings({ onSaved }) {
+export default function Settings({ year, onSaved }) {
   const [presets, setPresets] = useState([]);
   const [form, setForm] = useState(null);
   const [status, setStatus] = useState(null);
@@ -973,6 +974,8 @@ export default function Settings({ onSaved }) {
           </table>
         </div>
       </section>
+
+      <MCPIntegrationsPanel year={year} onImported={() => onSaved?.()} />
     </div>
   );
 }

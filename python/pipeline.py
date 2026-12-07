@@ -19,6 +19,7 @@ from embeddings.service import EmbeddingService
 from extractors.ollama_extractor import OllamaExtractor
 from extractors.pdf_text import EncryptedPDFError
 from extractors import validators
+from security import auth, vault
 
 log = logging.getLogger(__name__)
 
@@ -128,9 +129,13 @@ def ingest(
         prior = repo.prior_year_fields(conn, year, doc_type, source)
         notes += validators.validate(doc_type, fields, year, prior)
 
-    # Step 7: move the file into its permanent home
+    # Step 7: move the file into its permanent home (encrypt at rest if vault is active)
     destination = _destination(data_root, year, doc_type, source, original_filename)
     shutil.move(str(staged_file), destination)
+    if auth.is_vault_encryption_enabled(conn):
+        vkey = auth.get_vault_key()
+        if vkey:
+            vault.encrypt_file(destination, vkey)
 
     # Step 9: persist
     doc_id = repo.insert_document(

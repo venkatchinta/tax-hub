@@ -1,6 +1,7 @@
 // All requests go to the local Python sidecar. Nothing leaves this machine.
 
 let cachedBase = null;
+let cachedToken = null;
 
 async function baseUrl() {
   if (cachedBase) return cachedBase;
@@ -9,12 +10,35 @@ async function baseUrl() {
   return cachedBase;
 }
 
-async function request(path, options = {}) {
+async function sessionToken() {
+  if (cachedToken !== null) return cachedToken;
+  cachedToken = window.taxhub?.getToken ? await window.taxhub.getToken() : '';
+  return cachedToken || '';
+}
+
+async function tokenizedUrl(path) {
   const base = await baseUrl();
+  const tok = await sessionToken();
+  if (!tok) return `${base}${path}`;
+  const sep = path.includes('?') ? '&' : '?';
+  return `${base}${path}${sep}token=${encodeURIComponent(tok)}`;
+}
+
+async function request(path, options = {}) {
+  const [base, tok] = await Promise.all([baseUrl(), sessionToken()]);
+  const isForm = options.body instanceof FormData;
+  const headers = {
+    ...(isForm ? {} : { 'Content-Type': 'application/json' }),
+    ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+    ...(options.headers || {}),
+  };
   const res = await fetch(`${base}${path}`, {
-    headers: options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' },
     ...options,
+    headers,
   });
+  if (res.status === 423) {
+    window.dispatchEvent(new CustomEvent('taxhub:locked'));
+  }
   if (!res.ok) {
     let detail = res.statusText;
     try {
@@ -43,19 +67,10 @@ export const api = {
     request(`/years/${year}/documents/search?q=${encodeURIComponent(q)}`),
 
   async uploadDocument(year, file, password = null) {
-    const base = await baseUrl();
     const form = new FormData();
     form.append('file', file);
     if (password) form.append('password', password);
-    const res = await fetch(`${base}/years/${year}/documents`, { method: 'POST', body: form });
-    if (!res.ok) {
-      let detail = res.statusText;
-      try {
-        detail = (await res.json()).detail || detail;
-      } catch (_) { /* non-JSON error body */ }
-      throw new Error(detail);
-    }
-    return res.json();
+    return request(`/years/${year}/documents`, { method: 'POST', body: form });
   },
 
   saveFields: (id, payload) =>
@@ -74,27 +89,18 @@ export const api = {
   properties: (year) => request(`/years/${year}/properties`),
 
   async previewExpenseCsv(year, file) {
-    const base = await baseUrl();
     const form = new FormData();
     form.append('file', file);
-    const res = await fetch(`${base}/years/${year}/expenses/preview`, { method: 'POST', body: form });
-    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
-    return res.json();
+    return request(`/years/${year}/expenses/preview`, { method: 'POST', body: form });
   },
 
   async importExpenseCsv(year, file, { propertyId, expensesArePositive } = {}) {
-    const base = await baseUrl();
     const form = new FormData();
     form.append('file', file);
     const params = new URLSearchParams();
     if (propertyId != null) params.set('property_id', propertyId);
     if (expensesArePositive != null) params.set('expenses_are_positive', expensesArePositive);
-    const res = await fetch(`${base}/years/${year}/expenses/import?${params}`, {
-      method: 'POST',
-      body: form,
-    });
-    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
-    return res.json();
+    return request(`/years/${year}/expenses/import?${params}`, { method: 'POST', body: form });
   },
 
   categorize: (year) => request(`/years/${year}/expenses/categorize`, { method: 'POST' }),
@@ -127,14 +133,11 @@ export const api = {
   deleteRule: (id) => request(`/rules/${id}`, { method: 'DELETE' }),
 
   async uploadReceipt(year, file, propertyId) {
-    const base = await baseUrl();
     const form = new FormData();
     form.append('file', file);
     const params = new URLSearchParams();
     if (propertyId != null) params.set('property_id', propertyId);
-    const res = await fetch(`${base}/years/${year}/receipts?${params}`, { method: 'POST', body: form });
-    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
-    return res.json();
+    return request(`/years/${year}/receipts?${params}`, { method: 'POST', body: form });
   },
 
   receipts: (year, unlinkedOnly = false) =>
@@ -153,8 +156,7 @@ export const api = {
     request(`/years/${year}/capital-improvements${propertyId != null ? `?property_id=${propertyId}` : ''}`),
 
   async receiptUrl(id) {
-    const base = await baseUrl();
-    return `${base}/receipts/${id}/file`;
+    return tokenizedUrl(`/receipts/${id}/file`);
   },
 
   // ---- Milestone 3: crypto ----
@@ -167,27 +169,18 @@ export const api = {
     }),
 
   async cryptoPreview(year, file) {
-    const base = await baseUrl();
     const form = new FormData();
     form.append('file', file);
-    const res = await fetch(`${base}/years/${year}/crypto/preview`, { method: 'POST', body: form });
-    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
-    return res.json();
+    return request(`/years/${year}/crypto/preview`, { method: 'POST', body: form });
   },
 
   async cryptoImport(year, file, accountId, fmt) {
-    const base = await baseUrl();
     const form = new FormData();
     form.append('file', file);
     const params = new URLSearchParams();
     if (accountId != null) params.set('account_id', accountId);
     if (fmt) params.set('fmt', fmt);
-    const res = await fetch(`${base}/years/${year}/crypto/import?${params}`, {
-      method: 'POST',
-      body: form,
-    });
-    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
-    return res.json();
+    return request(`/years/${year}/crypto/import?${params}`, { method: 'POST', body: form });
   },
 
   cryptoTransactions: (year, filters = {}) => {
@@ -267,21 +260,32 @@ export const api = {
   rolloverDepreciation: (year) =>
     request(`/years/${year}/depreciation/rollover`, { method: 'POST' }),
 
-  // ---- Track E: pluggable local open-model server settings ----
+  // ---- Track E / Settings: pluggable LLM connector settings ----
 
   llmSettings: () => request('/settings/llm'),
   saveLlmSettings: (body) =>
     request('/settings/llm', { method: 'PUT', body: JSON.stringify(body) }),
   testLlmSettings: (body) =>
     request('/settings/llm/test', { method: 'POST', body: JSON.stringify(body) }),
+  clearLlmApiKey: (provider) =>
+    request(`/settings/llm/api-key/${encodeURIComponent(provider)}`, { method: 'DELETE' }),
+
+  // ---- Security & Encrypted Vault Lock ----
+
+  authStatus: () => request('/auth/status'),
+  authSetup: (body) =>
+    request('/auth/setup', { method: 'POST', body: JSON.stringify(body) }),
+  authUnlock: (body) =>
+    request('/auth/unlock', { method: 'POST', body: JSON.stringify(body) }),
+  authLock: () => request('/auth/lock', { method: 'POST' }),
+  authUpdateSettings: (body) =>
+    request('/auth/settings', { method: 'PUT', body: JSON.stringify(body) }),
 
   async packageFileUrl(packageId, filename) {
-    const base = await baseUrl();
-    return `${base}/packages/${packageId}/files/${encodeURIComponent(filename)}`;
+    return tokenizedUrl(`/packages/${packageId}/files/${encodeURIComponent(filename)}`);
   },
 
   async fileUrl(id) {
-    const base = await baseUrl();
-    return `${base}/documents/${id}/file`;
+    return tokenizedUrl(`/documents/${id}/file`);
   },
 };

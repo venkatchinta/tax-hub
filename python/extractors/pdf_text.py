@@ -8,6 +8,8 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from security import auth, vault
+
 log = logging.getLogger(__name__)
 
 MIN_USABLE_CHARS = 50
@@ -33,8 +35,9 @@ def is_encrypted(path: Path) -> bool:
     except ImportError:
         return False
     try:
-        with fitz.open(path) as doc:
-            return bool(doc.needs_pass)
+        with vault.decrypted_temp_copy(path, auth.get_vault_key()) as plain_path:
+            with fitz.open(plain_path) as doc:
+                return bool(doc.needs_pass)
     except Exception:
         return False
 
@@ -63,51 +66,52 @@ def extract_text(path: Path, password: str | None = None) -> str:
     if path.suffix.lower() in IMAGE_SUFFIXES:
         return ""
 
-    # Check encryption first with PyMuPDF so encrypted PDFs are never mistaken for blank scans.
-    fitz_fallback_text: str | None = None
-    try:
-        doc = _open_fitz_unlocked(path, password)
+    with vault.decrypted_temp_copy(path, auth.get_vault_key()) as plain_path:
+        # Check encryption first with PyMuPDF so encrypted PDFs are never mistaken for blank scans.
+        fitz_fallback_text: str | None = None
         try:
-            if password is not None:
-                fitz_fallback_text = "\n".join(page.get_text("text") or "" for page in doc).strip()
-        finally:
-            doc.close()
-    except ImportError:
-        pass
-    except EncryptedPDFError:
-        raise
-    except Exception as exc:
-        log.debug("fitz pre-check skipped on %s: %s", path.name, exc)
+            doc = _open_fitz_unlocked(plain_path, password)
+            try:
+                if password is not None:
+                    fitz_fallback_text = "\n".join(page.get_text("text") or "" for page in doc).strip()
+            finally:
+                doc.close()
+        except ImportError:
+            pass
+        except EncryptedPDFError:
+            raise
+        except Exception as exc:
+            log.debug("fitz pre-check skipped on %s: %s", path.name, exc)
 
-    try:
-        import pdfplumber
-    except ImportError:
-        if fitz_fallback_text is not None:
-            return fitz_fallback_text
-        log.error("pdfplumber not installed")
-        return ""
+        try:
+            import pdfplumber
+        except ImportError:
+            if fitz_fallback_text is not None:
+                return fitz_fallback_text
+            log.error("pdfplumber not installed")
+            return ""
 
-    try:
-        chunks: list[str] = []
-        open_kwargs = {"password": password} if password is not None else {}
-        with pdfplumber.open(path, **open_kwargs) as pdf:
-            for page in pdf.pages:
-                chunks.append(page.extract_text() or "")
-        text = "\n".join(chunks).strip()
-        if text or fitz_fallback_text is None:
-            return text
-        return fitz_fallback_text
-    except Exception as exc:
-        exc_name = type(exc).__name__.lower()
-        exc_msg = str(exc).lower()
-        if "password" in exc_name or "password" in exc_msg or "encrypted" in exc_msg:
-            if password is not None:
-                raise EncryptedPDFError("Incorrect PDF password.", wrong_password=True) from exc
-            raise EncryptedPDFError("This PDF is password-protected.") from exc
-        if fitz_fallback_text is not None:
+        try:
+            chunks: list[str] = []
+            open_kwargs = {"password": password} if password is not None else {}
+            with pdfplumber.open(plain_path, **open_kwargs) as pdf:
+                for page in pdf.pages:
+                    chunks.append(page.extract_text() or "")
+            text = "\n".join(chunks).strip()
+            if text or fitz_fallback_text is None:
+                return text
             return fitz_fallback_text
-        log.warning("pdfplumber failed on %s: %s", path.name, exc)
-        return ""
+        except Exception as exc:
+            exc_name = type(exc).__name__.lower()
+            exc_msg = str(exc).lower()
+            if "password" in exc_name or "password" in exc_msg or "encrypted" in exc_msg:
+                if password is not None:
+                    raise EncryptedPDFError("Incorrect PDF password.", wrong_password=True) from exc
+                raise EncryptedPDFError("This PDF is password-protected.") from exc
+            if fitz_fallback_text is not None:
+                return fitz_fallback_text
+            log.warning("pdfplumber failed on %s: %s", path.name, exc)
+            return ""
 
 
 def needs_vision(text: str) -> bool:
@@ -121,7 +125,7 @@ def render_pages(
 ) -> list[bytes]:
     """Render pages to PNG bytes for the vision model."""
     if path.suffix.lower() in IMAGE_SUFFIXES:
-        return [path.read_bytes()]
+        return [vault.read_file_bytes(path, auth.get_vault_key())]
     try:
         import fitz  # PyMuPDF
     except ImportError:
@@ -129,14 +133,15 @@ def render_pages(
         return []
     images: list[bytes] = []
     try:
-        doc = _open_fitz_unlocked(path, password)
-        try:
-            zoom = RASTER_DPI / 72
-            matrix = fitz.Matrix(zoom, zoom)
-            for page in doc[:max_pages]:
-                images.append(page.get_pixmap(matrix=matrix).tobytes("png"))
-        finally:
-            doc.close()
+        with vault.decrypted_temp_copy(path, auth.get_vault_key()) as plain_path:
+            doc = _open_fitz_unlocked(plain_path, password)
+            try:
+                zoom = RASTER_DPI / 72
+                matrix = fitz.Matrix(zoom, zoom)
+                for page in doc[:max_pages]:
+                    images.append(page.get_pixmap(matrix=matrix).tobytes("png"))
+            finally:
+                doc.close()
     except EncryptedPDFError:
         raise
     except Exception as exc:

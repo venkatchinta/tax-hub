@@ -16,6 +16,7 @@ from pathlib import Path
 import ollama_client as ollama
 from extractors import pdf_text
 from pipeline import file_hash
+from security import auth, vault
 
 log = logging.getLogger(__name__)
 
@@ -110,6 +111,10 @@ def ingest(
     shutil.move(str(staged_file), destination)
 
     text = _read(destination)
+    if auth.is_vault_encryption_enabled(conn):
+        vkey = auth.get_vault_key()
+        if vkey:
+            vault.encrypt_file(destination, vkey)
     cur = conn.execute(
         "INSERT INTO receipts(tax_year, property_id, file_path, file_hash, original_filename, "
         "vendor, receipt_date, amount, raw_text) VALUES (?,?,?,?,?,?,?,?,?)",

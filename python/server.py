@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import mimetypes
 import os
 import shutil
 import sys
@@ -15,9 +16,9 @@ import uuid
 from datetime import date, datetime
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Query
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -42,6 +43,7 @@ from extractors.pdf_text import EncryptedPDFError  # noqa: E402
 from extractors.validators import current_tax_year_default, selectable_tax_years  # noqa: E402
 from models import documents as document_models, schedule_e  # noqa: E402
 from models.profile import TaxProfile  # noqa: E402
+from security import auth, vault  # noqa: E402
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s"
@@ -68,6 +70,7 @@ def startup(data_root: Path) -> None:
     conn = connection.connect(DATA_ROOT / "app.db")
     connection.migrate(conn)
 
+    auth.STATE.reset_for_connection(conn)
     cfg = llm.load_config_from_db(conn)
 
     # Guard against mixing vector spaces if the embed model ever changes.
@@ -79,15 +82,76 @@ def startup(data_root: Path) -> None:
         connection.set_setting(conn, "embed_model", cfg.embed_model)
 
 
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    if request.method == "OPTIONS":
+        return await call_next(request)
+
+    path = request.url.path
+    # /health stays open for Electron's boot wait loop.
+    if path != "/health":
+        auth_header = request.headers.get("authorization") or ""
+        presented = ""
+        if auth_header.lower().startswith("bearer "):
+            presented = auth_header[7:].strip()
+        elif request.method == "GET":
+            # Allow ?token= for <iframe> PDF viewing and direct file downloads.
+            presented = request.query_params.get("token", "")
+
+        if not auth.STATE.verify_session_token(presented):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Invalid or missing session token."},
+            )
+
+        if conn is not None and not path.startswith("/auth/"):
+            if auth.STATE.check_idle_lock(conn):
+                return JSONResponse(
+                    status_code=423,
+                    content={"detail": "Tax Document Hub is locked. Unlock to continue."},
+                )
+            auth.STATE.touch()
+
+    return await call_next(request)
+
+
+def _serve_vault_file(path: Path, filename: str):
+    """Serve a stored PDF/receipt, decrypting on the fly if encrypted at rest."""
+    if not path.exists():
+        raise HTTPException(404, f"File missing on disk: {path}")
+    if vault.is_encrypted_file(path):
+        try:
+            plain = vault.read_file_bytes(path, auth.get_vault_key())
+        except vault.VaultLockedError as exc:
+            raise HTTPException(423, str(exc)) from exc
+        except vault.VaultDecryptError as exc:
+            raise HTTPException(500, str(exc)) from exc
+        media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        return Response(
+            content=plain,
+            media_type=media_type,
+            headers={"Content-Disposition": f'inline; filename="{filename}"'},
+        )
+    return FileResponse(path, filename=filename)
+
+
 # ---- health ------------------------------------------------------------
 
 @app.get("/health")
 def health() -> dict:
+    auth_status = auth.status(conn)
     status = llm.health()
     embeddings = EmbeddingService(conn)
     embed_model = status["resolved_models"].get("embed") or ""
+    if auth_status["locked"]:
+        app_status = "locked"
+    elif status["reachable"] and not status["models_missing"]:
+        app_status = "ok"
+    else:
+        app_status = "setup_required"
     return {
-        "status": "ok" if status["reachable"] and not status["models_missing"] else "setup_required",
+        "status": app_status,
+        "auth": auth_status,
         "llm": status,
         "ollama": {
             "reachable": status["reachable"],
@@ -103,7 +167,7 @@ def health() -> dict:
         "db_schema_version": conn.execute(
             "SELECT MAX(version) AS v FROM schema_version"
         ).fetchone()["v"],
-        "data_root": str(DATA_ROOT),
+        "data_root": None if auth_status["locked"] else str(DATA_ROOT),
     }
 
 
@@ -296,10 +360,7 @@ def get_file(doc_id: int):
     doc = repo.get_document(conn, doc_id)
     if not doc:
         raise HTTPException(404, "Document not found")
-    path = Path(doc["file_path"])
-    if not path.exists():
-        raise HTTPException(404, f"File missing on disk: {path}")
-    return FileResponse(path, filename=doc["original_filename"])
+    return _serve_vault_file(Path(doc["file_path"]), doc["original_filename"])
 
 
 @app.delete("/documents/{doc_id}")
@@ -589,10 +650,7 @@ def receipt_file(receipt_id: int):
     receipt = receipts_module.get(conn, receipt_id)
     if not receipt:
         raise HTTPException(404, "Receipt not found")
-    path = Path(receipt["file_path"])
-    if not path.exists():
-        raise HTTPException(404, f"File missing on disk: {path}")
-    return FileResponse(path, filename=receipt["original_filename"])
+    return _serve_vault_file(Path(receipt["file_path"]), receipt["original_filename"])
 
 
 @app.delete("/receipts/{receipt_id}")
@@ -1001,26 +1059,47 @@ def rollover_depreciation(year: int) -> dict:
 
 
 # =======================================================================
-# Track E — Pluggable local open-model server settings
+# LLM connector settings (Local open-model servers + opt-in Cloud & Hybrid)
 # =======================================================================
 
 class LLMSettingsBody(BaseModel):
     provider: str = "ollama"
     preset: str = "ollama"
-    base_url: str
+    base_url: str = llm.DEFAULT_OLLAMA_URL
     extract_model: str = ""
     classify_model: str = ""
     vision_model: str = ""
     embed_model: str = ""
     api_key: str = ""
+    clear_api_key: bool = False
+    cloud_consent_accepted: bool = False
+    redact_pii_for_cloud: bool = True
+    custom_redaction_terms: list[str] = []
+    hybrid_local_enabled: bool = False
+    hybrid_local_vision: bool = True
+    hybrid_local_embed: bool = True
+    local_fallback_provider: str = "openai_compatible"
+    local_fallback_preset: str = "lmstudio"
+    local_fallback_base_url: str = llm.DEFAULT_LMSTUDIO_URL
+    local_fallback_vision_model: str = ""
+    local_fallback_embed_model: str = ""
 
 
-def _build_llm_config(body: LLMSettingsBody) -> llm.LLMConfig:
-    api_key = body.api_key
-    if api_key == "••••••••":
-        api_key = llm.get_config().api_key
+def _build_llm_config(body: LLMSettingsBody, keep_local_key: bool = True) -> tuple[llm.LLMConfig, str | None]:
+    raw_key = (body.api_key or "").strip()
+    is_masked = raw_key == "••••••••"
+    is_cloud = (body.provider or "").strip().lower() in llm.CLOUD_PROVIDERS
+
+    if is_cloud:
+        # Cloud keys never live inside LLMConfig / SQLite; pass fresh key only as transient override.
+        local_key = ""
+        transient_key = None if (not raw_key or is_masked) else raw_key
+    else:
+        local_key = llm.get_config().api_key if (is_masked and keep_local_key) else raw_key
+        transient_key = None if (not raw_key or is_masked) else raw_key
+
     try:
-        return llm.LLMConfig(
+        cfg = llm.LLMConfig(
             provider=body.provider,
             preset=body.preset,
             base_url=body.base_url,
@@ -1028,10 +1107,29 @@ def _build_llm_config(body: LLMSettingsBody) -> llm.LLMConfig:
             classify_model=body.classify_model,
             vision_model=body.vision_model,
             embed_model=body.embed_model,
-            api_key=api_key,
+            api_key=local_key,
+            cloud_consent_accepted=body.cloud_consent_accepted,
+            redact_pii_for_cloud=body.redact_pii_for_cloud,
+            custom_redaction_terms=body.custom_redaction_terms,
+            hybrid_local_enabled=body.hybrid_local_enabled,
+            hybrid_local_vision=body.hybrid_local_vision,
+            hybrid_local_embed=body.hybrid_local_embed,
+            local_fallback_provider=body.local_fallback_provider,
+            local_fallback_preset=body.local_fallback_preset,
+            local_fallback_base_url=body.local_fallback_base_url,
+            local_fallback_vision_model=body.local_fallback_vision_model,
+            local_fallback_embed_model=body.local_fallback_embed_model,
         )
     except (llm.LoopbackViolationError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from exc
+    return cfg, transient_key
+
+
+def _all_key_statuses() -> dict[str, dict]:
+    return {
+        prov: llm.key_status(prov)
+        for prov in ("google_gemini", "anthropic", "openai_compatible")
+    }
 
 
 @app.get("/settings/llm")
@@ -1041,31 +1139,152 @@ def get_llm_settings() -> dict:
         "config": cfg.to_dict(redact_api_key=True),
         "presets": list(llm.PRESETS.values()),
         "status": llm.health(cfg),
+        "key_statuses": _all_key_statuses(),
+        "keyring_available": llm.keyring_available(),
+        "model_usage": llm.MODEL_USAGE_STEPS,
     }
 
 
 @app.put("/settings/llm")
 def save_llm_settings(body: LLMSettingsBody) -> dict:
     prev = llm.get_config()
-    cfg = _build_llm_config(body)
+    cfg, fresh_key = _build_llm_config(body)
+
+    if cfg.is_cloud and not cfg.cloud_consent_accepted:
+        raise HTTPException(
+            400,
+            "Explicit opt-in consent is required before enabling a cloud model provider.",
+        )
+
+    if body.clear_api_key:
+        llm.delete_api_key(cfg.provider)
+    elif cfg.is_cloud and fresh_key:
+        try:
+            llm.set_api_key(cfg.provider, fresh_key)
+        except llm.KeyringUnavailableError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     llm.save_config_to_db(conn, cfg)
 
-    # If the embedding model changed, clear old vectors so spaces never mix.
-    if prev.embed_model != cfg.embed_model:
+    prev_embed = llm.active_model_for("embed", prev)
+    next_embed = llm.active_model_for("embed", cfg)
+    if prev_embed != next_embed:
         connection.reset_vector_space(conn)
-        if cfg.embed_model:
-            connection.set_setting(conn, "embed_model", cfg.embed_model)
+        if next_embed:
+            connection.set_setting(conn, "embed_model", next_embed)
 
     return {
         "config": cfg.to_dict(redact_api_key=True),
         "status": llm.health(cfg),
+        "key_statuses": _all_key_statuses(),
+        "keyring_available": llm.keyring_available(),
     }
 
 
 @app.post("/settings/llm/test")
 def test_llm_settings(body: LLMSettingsBody) -> dict:
-    cfg = _build_llm_config(body)
-    return llm.health(cfg)
+    cfg, transient_key = _build_llm_config(body)
+    return llm.health(cfg, api_key_override=transient_key)
+
+
+@app.delete("/settings/llm/api-key/{provider}")
+def clear_llm_api_key(provider: str) -> dict:
+    if provider not in ("google_gemini", "anthropic", "openai_compatible"):
+        raise HTTPException(400, f"Unknown provider '{provider}'.")
+    llm.delete_api_key(provider)
+    return {"cleared": provider, "key_statuses": _all_key_statuses()}
+
+
+# =======================================================================
+# Local Authentication & Encrypted Vault Lock
+# =======================================================================
+
+class AuthSetupBody(BaseModel):
+    passphrase: str
+    idle_timeout_minutes: int = 15
+    encrypt_vault: bool = False
+    keychain_unlock: bool = False
+
+
+class AuthUnlockBody(BaseModel):
+    passphrase: str | None = None
+    use_keychain: bool = False
+
+
+class AuthSettingsBody(BaseModel):
+    current_passphrase: str
+    new_passphrase: str | None = None
+    idle_timeout_minutes: int | None = None
+    encrypt_vault: bool | None = None
+    keychain_unlock: bool | None = None
+    disable_auth: bool = False
+
+
+@app.get("/auth/status")
+def get_auth_status() -> dict:
+    return auth.status(conn)
+
+
+@app.post("/auth/setup")
+def post_auth_setup(body: AuthSetupBody) -> dict:
+    try:
+        vkey = auth.setup_auth(
+            conn,
+            passphrase=body.passphrase,
+            idle_timeout_minutes=body.idle_timeout_minutes,
+            encrypt_vault=body.encrypt_vault,
+            keychain_unlock=body.keychain_unlock,
+        )
+    except auth.AuthError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    migration = (
+        vault.migrate_tracked_files(conn, "encrypt_all", new_key=vkey)
+        if body.encrypt_vault
+        else {"action": "none", "processed": 0, "skipped": 0, "errors": 0}
+    )
+    return {"status": auth.status(conn), "migration": migration}
+
+
+@app.post("/auth/unlock")
+def post_auth_unlock(body: AuthUnlockBody) -> dict:
+    try:
+        auth.unlock(conn, passphrase=body.passphrase, use_keychain=body.use_keychain)
+    except auth.AuthError as exc:
+        raise HTTPException(401, str(exc)) from exc
+    return {"status": auth.status(conn)}
+
+
+@app.post("/auth/lock")
+def post_auth_lock() -> dict:
+    auth.lock()
+    return {"status": auth.status(conn)}
+
+
+@app.put("/auth/settings")
+def put_auth_settings(body: AuthSettingsBody) -> dict:
+    if auth.STATE.check_idle_lock(conn) and not body.current_passphrase:
+        raise HTTPException(423, "Unlock Tax Document Hub first.")
+    try:
+        result = auth.update_settings(
+            conn,
+            current_passphrase=body.current_passphrase,
+            new_passphrase=body.new_passphrase or None,
+            idle_timeout_minutes=body.idle_timeout_minutes,
+            encrypt_vault=body.encrypt_vault,
+            keychain_unlock=body.keychain_unlock,
+            disable_auth=body.disable_auth,
+        )
+    except auth.AuthError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    migration = vault.migrate_tracked_files(
+        conn,
+        action=result["action"],
+        old_key=result["old_key"],
+        new_key=result["new_key"],
+    )
+    return {"status": auth.status(conn), "migration": migration}
 
 
 def main() -> None:

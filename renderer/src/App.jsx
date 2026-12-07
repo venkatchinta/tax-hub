@@ -7,6 +7,7 @@ import RentalExpenses from './pages/RentalExpenses';
 import ScheduleESummary from './pages/ScheduleESummary';
 import Crypto from './pages/Crypto';
 import Carryforwards from './pages/Carryforwards';
+import Forecast from './pages/Forecast';
 import Issues from './pages/Issues';
 import Package from './pages/Package';
 import Settings from './pages/Settings';
@@ -141,6 +142,7 @@ export default function App() {
             ...(hasRentals ? [['expenses', 'Rental expenses']] : []),
             ...(hasCrypto ? [['crypto', 'Crypto']] : []),
             ['carryforwards', 'Carryforwards'],
+            ['forecast', 'Forecast'],
             ['issues', gate?.blockers ? `Issues (${gate.blockers})` : 'Issues'],
             ['package', 'Package'],
             ['settings', 'Settings'],
@@ -264,6 +266,7 @@ export default function App() {
         )}
         {view === 'crypto' && <Crypto year={year} />}
         {view === 'carryforwards' && <Carryforwards year={year} />}
+        {view === 'forecast' && <Forecast year={year} onOpenSetup={() => setView('setup')} />}
         {view === 'package' && (
           <Package year={year} onOpenIssues={() => setView('issues')} />
         )}

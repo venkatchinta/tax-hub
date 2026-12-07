@@ -60,6 +60,11 @@ remote service.
     Schedule E PDF per property, a capital improvements log, importable CSVs, and
     a zip of every source document.
 
+**Multi-Country Tax Rules & Monthly Forecast**
+
+19. **Pluggable jurisdiction rules (`python/tax_rules/`)**: Phase 1 ships with **USA** (`US`, Jan–Dec USD, federal brackets + LTCG stacking + Form 8959/8960 + optional effective state tax rate % + IRS Safe Harbor & Q1–Q4 1040-ES) and **India** (`IN`, Apr–Mar INR, side-by-side New Regime Sec. 115BAC vs. Old Regime 80C/80D/HRA, STCG Sec. 111A / LTCG Sec. 112A, 4% cess, and Sec. 234B/234C Advance Tax installments), plus India checklists (`in_form16`, `in_capital_gains`, `in_ais_26as`, `in_itr`).
+20. **Monthly YTD Statements & Forecast (`Forecast` tab)**: Track monthly paystubs (`paystub`) and brokerage statements (`monthly_brokerage_statement`), or upload a mid-year **Robinhood / broker Activity CSV** to compute FIFO realized ST/LT P&L, dividends, and interest into monthly YTD snapshots alongside quarterly estimated / advance tax payments and a next-year tax outlook.
+
 Nothing counts toward your return until you confirm it. The app never marks a
 document or a transaction verified on its own.
 

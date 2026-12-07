@@ -11,6 +11,10 @@ FilingStatus = Literal[
     "married_filing_separately",
     "head_of_household",
     "qualifying_surviving_spouse",
+    "individual_below_60",
+    "senior_citizen_60_80",
+    "super_senior_80_plus",
+    "huf",
 ]
 
 
@@ -67,4 +71,11 @@ class TaxProfile(BaseModel):
     state_code: str | None = None
     expect_irs_transcript: bool = False
     made_estimated_payments: bool = False
+    country_code: str = "US"
+    tax_regime: str | None = None
+    state_tax_rate_pct: float = 0.0
+    expected_annual_bonus: float = 0.0
+    india_deductions_80c: float = 0.0
+    india_deductions_80d: float = 0.0
+    india_hra_exemption: float = 0.0
     notes: str | None = None

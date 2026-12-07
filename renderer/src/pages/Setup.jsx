@@ -3,7 +3,14 @@ import { api } from '../lib/api';
 import { Button, Notice } from '../components/Primitives';
 
 const BLANK = {
+  country_code: 'US',
   filing_status: 'married_filing_jointly',
+  tax_regime: null,
+  state_tax_rate_pct: 0,
+  expected_annual_bonus: 0,
+  india_deductions_80c: 0,
+  india_deductions_80d: 0,
+  india_hra_exemption: 0,
   employers: [{ name: '', expects_w2: true }],
   brokerages: [{ institution: '', expects_1099_b: true, expects_1099_da: false, expects_1099_div: true, expects_1099_int: false }],
   primary_home: { address: '', has_mortgage: true, mortgage_servicer: '' },
@@ -26,6 +33,39 @@ const BLANK = {
   state_code: '',
   expect_irs_transcript: false,
 };
+
+const FALLBACK_COUNTRIES = [
+  {
+    code: 'US',
+    name: 'United States',
+    currency_code: 'USD',
+    currency_symbol: '$',
+    filing_statuses: [
+      { code: 'married_filing_jointly', label: 'Married filing jointly' },
+      { code: 'single', label: 'Single' },
+      { code: 'married_filing_separately', label: 'Married filing separately' },
+      { code: 'head_of_household', label: 'Head of household' },
+      { code: 'qualifying_surviving_spouse', label: 'Qualifying surviving spouse' },
+    ],
+    tax_regimes: [{ code: 'standard', label: 'Standard Deduction (Federal + optional State %)' }],
+  },
+  {
+    code: 'IN',
+    name: 'India',
+    currency_code: 'INR',
+    currency_symbol: '₹',
+    filing_statuses: [
+      { code: 'individual_below_60', label: 'Individual (below 60 yrs)' },
+      { code: 'senior_citizen_60_80', label: 'Senior citizen (60 – 80 yrs)' },
+      { code: 'super_senior_80_plus', label: 'Super senior (80+ yrs)' },
+      { code: 'huf', label: 'Hindu Undivided Family (HUF)' },
+    ],
+    tax_regimes: [
+      { code: 'new', label: 'New Tax Regime (Sec. 115BAC)' },
+      { code: 'old', label: 'Old Tax Regime (80C / 80D / HRA)' },
+    ],
+  },
+];
 
 const BLANK_ARCHIVE = {
   ...BLANK,
@@ -91,16 +131,37 @@ function Section({ n, title, description, children }) {
 export default function Setup({ year, defaultYear, currentCalendarYear, health, onSaved, onOpenModelSettings }) {
   const isPastYear = defaultYear != null && year < defaultYear;
   const [profile, setProfile] = useState(isPastYear ? BLANK_ARCHIVE : BLANK);
+  const [countries, setCountries] = useState(FALLBACK_COUNTRIES);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
 
   useEffect(() => {
+    api.taxCountries(year)
+      .then((res) => { if (res?.countries?.length) setCountries(res.countries); })
+      .catch(() => {});
     api.getProfile(year)
       .then((p) => setProfile({ ...BLANK, ...p }))
       .catch(() => setProfile(isPastYear ? BLANK_ARCHIVE : BLANK));
   }, [year, isPastYear]);
 
   const set = (patch) => setProfile((p) => ({ ...p, ...patch }));
+
+  const activeCountryCode = (profile.country_code || 'US').toUpperCase();
+  const activeCountry = countries.find((c) => c.code === activeCountryCode) || countries[0];
+  const isIndia = activeCountryCode === 'IN';
+
+  const changeCountry = (code) => {
+    const nextCountry = countries.find((c) => c.code === code) || countries[0];
+    const validStatuses = (nextCountry?.filing_statuses || []).map((s) => s.code);
+    const defaultStatus = code === 'IN' ? 'individual_below_60' : 'married_filing_jointly';
+    const nextStatus = validStatuses.includes(profile.filing_status) ? profile.filing_status : defaultStatus;
+    const defaultRegime = nextCountry?.tax_regimes?.[0]?.code || null;
+    set({
+      country_code: code,
+      filing_status: nextStatus,
+      tax_regime: defaultRegime,
+    });
+  };
 
   const save = async () => {
     setSaving(true);
@@ -116,6 +177,12 @@ export default function Setup({ year, defaultYear, currentCalendarYear, health, 
         crypto_exchanges: archiveOnly ? [] : (profile.crypto_exchanges || []).filter(Boolean),
         foreign_account_countries: archiveOnly ? [] : (profile.foreign_account_countries || []).filter(Boolean),
         state_code: (profile.state_code || '').trim().toUpperCase() || null,
+        country_code: activeCountryCode,
+        state_tax_rate_pct: Number(profile.state_tax_rate_pct) || 0,
+        expected_annual_bonus: Number(profile.expected_annual_bonus) || 0,
+        india_deductions_80c: Number(profile.india_deductions_80c) || 0,
+        india_deductions_80d: Number(profile.india_deductions_80d) || 0,
+        india_hra_exemption: Number(profile.india_hra_exemption) || 0,
       };
       await api.saveProfile(year, clean);
       onSaved();
@@ -249,17 +316,115 @@ export default function Setup({ year, defaultYear, currentCalendarYear, health, 
           </div>
         )}
 
-        <Section n={1} title="Filing status">
-          <select
-            value={profile.filing_status}
-            onChange={(e) => set({ filing_status: e.target.value })}
-            className="w-full rounded-sm border border-rule bg-paper px-3 py-2 text-[14px] text-ink
-              outline-none focus:border-ledger"
-          >
-            {FILING_STATUSES.map(([value, label]) => (
-              <option key={value} value={value}>{label}</option>
-            ))}
-          </select>
+        <Section
+          n={1}
+          title="Jurisdiction & filing status"
+          description="Select country tax rules used for checklists and monthly tax forecasting."
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1 block text-[11px] uppercase tracking-[0.09em] text-ink/60">
+                Country / Jurisdiction
+              </span>
+              <select
+                value={activeCountryCode}
+                onChange={(e) => changeCountry(e.target.value)}
+                className="w-full rounded-sm border border-rule bg-paper px-3 py-2 text-[14px] text-ink
+                  outline-none focus:border-ledger"
+              >
+                {countries.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.name} ({c.code} · {c.currency_symbol} {c.currency_code})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block">
+              <span className="mb-1 block text-[11px] uppercase tracking-[0.09em] text-ink/60">
+                Filing status
+              </span>
+              <select
+                value={profile.filing_status}
+                onChange={(e) => set({ filing_status: e.target.value })}
+                className="w-full rounded-sm border border-rule bg-paper px-3 py-2 text-[14px] text-ink
+                  outline-none focus:border-ledger"
+              >
+                {(activeCountry?.filing_statuses || []).map((s) => (
+                  <option key={s.code} value={s.code}>{s.label}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          {!isIndia ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field
+                label="Estimated state tax rate (% on AGI)"
+                type="number"
+                step="0.1"
+                min="0"
+                max="20"
+                value={profile.state_tax_rate_pct ?? 0}
+                onChange={(e) => set({ state_tax_rate_pct: e.target.value })}
+              />
+              <Field
+                label="Expected annual bonus ($ — unscaled in forecast)"
+                type="number"
+                min="0"
+                step="100"
+                value={profile.expected_annual_bonus ?? 0}
+                onChange={(e) => set({ expected_annual_bonus: e.target.value })}
+              />
+            </div>
+          ) : (
+            <div className="space-y-3 rounded-sm border border-rule bg-canvas/50 p-3.5">
+              <label className="block">
+                <span className="mb-1 block text-[11px] uppercase tracking-[0.09em] text-ink/60">
+                  India Income Tax Regime
+                </span>
+                <select
+                  value={profile.tax_regime || 'new'}
+                  onChange={(e) => set({ tax_regime: e.target.value })}
+                  className="w-full rounded-sm border border-rule bg-paper px-3 py-2 text-[14px] text-ink
+                    outline-none focus:border-ledger"
+                >
+                  {(activeCountry?.tax_regimes || []).map((r) => (
+                    <option key={r.code} value={r.code}>{r.label}</option>
+                  ))}
+                </select>
+              </label>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field
+                  label="Sec. 80C deductions (₹)"
+                  type="number"
+                  min="0"
+                  step="1000"
+                  value={profile.india_deductions_80c ?? 0}
+                  onChange={(e) => set({ india_deductions_80c: e.target.value })}
+                />
+                <Field
+                  label="Sec. 80D health ins. (₹)"
+                  type="number"
+                  min="0"
+                  step="1000"
+                  value={profile.india_deductions_80d ?? 0}
+                  onChange={(e) => set({ india_deductions_80d: e.target.value })}
+                />
+                <Field
+                  label="HRA exemption (₹)"
+                  type="number"
+                  min="0"
+                  step="1000"
+                  value={profile.india_hra_exemption ?? 0}
+                  onChange={(e) => set({ india_hra_exemption: e.target.value })}
+                />
+              </div>
+              <p className="text-[11px] text-ink/55">
+                Forecast compares New vs. Old regime side-by-side automatically using your 80C / 80D / HRA inputs.
+              </p>
+            </div>
+          )}
         </Section>
 
         {archiveOnly ? (
@@ -295,7 +460,11 @@ export default function Setup({ year, defaultYear, currentCalendarYear, health, 
           </Section>
         ) : (
           <>
-        <Section n={2} title="Employers" description="One W-2 expected per employer.">
+        <Section
+          n={2}
+          title="Employers"
+          description={isIndia ? 'One Form 16 expected per employer.' : 'One W-2 expected per employer.'}
+        >
           {profile.employers.map((employer, i) => (
             <div key={i} className="flex gap-2">
               <div className="flex-1">
@@ -327,7 +496,15 @@ export default function Setup({ year, defaultYear, currentCalendarYear, health, 
           </Button>
         </Section>
 
-        <Section n={3} title="Brokerage accounts" description="Robinhood, Fidelity, and anywhere else you hold securities.">
+        <Section
+          n={3}
+          title="Brokerage accounts"
+          description={
+            isIndia
+              ? 'Zerodha, Groww, Robinhood, or any demat/brokerage account.'
+              : 'Robinhood, Fidelity, and anywhere else you hold securities.'
+          }
+        >
           {profile.brokerages.map((account, i) => (
             <div key={i} className="rounded-sm border border-rule p-3">
               <div className="flex gap-2">

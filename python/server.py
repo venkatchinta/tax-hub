@@ -26,6 +26,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 import carryforwards as cf  # noqa: E402
 import checklist as checklist_builder  # noqa: E402
 import expenses  # noqa: E402
+import forecast as forecast_engine  # noqa: E402
+from tax_rules import list_countries  # noqa: E402
 from crypto import form8949, ledger  # noqa: E402
 from issues import engine as issues_engine, snapshot as snapshots  # noqa: E402
 from output import package as output_package  # noqa: E402
@@ -1056,6 +1058,124 @@ def rollover_depreciation(year: int) -> dict:
     if not repo.get_profile(conn, year):
         raise HTTPException(400, f"Set up a profile for {year} first.")
     return cf.rollover_depreciation_assets(conn, year)
+
+
+# =======================================================================
+# Multi-Country Tax Rules, Monthly YTD Snapshots & Forecast
+# =======================================================================
+
+class YTDSnapshotBody(BaseModel):
+    month: str
+    source_type: str = "manual"
+    source_label: str = ""
+    country_code: str | None = None
+    wages_ytd: float = 0.0
+    federal_withheld_ytd: float = 0.0
+    state_withheld_ytd: float = 0.0
+    pre_tax_retirement_ytd: float = 0.0
+    hsa_ytd: float = 0.0
+    st_gain_loss_ytd: float = 0.0
+    lt_gain_loss_ytd: float = 0.0
+    ordinary_dividends_ytd: float = 0.0
+    qualified_dividends_ytd: float = 0.0
+    interest_ytd: float = 0.0
+    other_income_ytd: float = 0.0
+    foreign_tax_paid_ytd: float = 0.0
+    unrealized_gain_loss: float | None = None
+    notes: str | None = None
+
+
+class EstimatedPaymentBody(BaseModel):
+    quarter: str = "Q1"
+    jurisdiction: str | None = None
+    country_code: str | None = None
+    payment_date: str
+    amount: float
+    notes: str | None = None
+
+
+@app.get("/tax-rules/countries")
+def get_tax_rule_countries(year: int | None = None) -> dict:
+    return {"countries": list_countries(year)}
+
+
+@app.get("/years/{year}/ytd-snapshots")
+def get_ytd_snapshots(year: int, country: str | None = None) -> dict:
+    return {"snapshots": forecast_engine.list_ytd_snapshots(conn, year, country)}
+
+
+@app.post("/years/{year}/ytd-snapshots")
+def save_ytd_snapshot(year: int, body: YTDSnapshotBody) -> dict:
+    try:
+        return forecast_engine.upsert_ytd_snapshot(conn, year, body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.delete("/ytd-snapshots/{snapshot_id}")
+def remove_ytd_snapshot(snapshot_id: int) -> dict:
+    forecast_engine.delete_ytd_snapshot(conn, snapshot_id)
+    return {"deleted": snapshot_id}
+
+
+@app.post("/years/{year}/ytd-snapshots/import-csv")
+async def import_ytd_csv(
+    year: int,
+    file: UploadFile = File(...),
+    source_label: str = Form("Robinhood"),
+    month: str | None = Form(None),
+    country_code: str | None = Form(None),
+) -> dict:
+    raw = await file.read()
+    content = raw.decode("utf-8", errors="replace")
+    try:
+        return forecast_engine.import_broker_csv_to_ytd(
+            conn,
+            year,
+            content,
+            source_label=source_label,
+            month=month or None,
+            country_code=country_code or None,
+        )
+    except (CryptoParseError, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/years/{year}/ytd-snapshots/sync-docs")
+def sync_ytd_docs(year: int) -> dict:
+    try:
+        return forecast_engine.sync_verified_docs_to_ytd(conn, year)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/years/{year}/estimated-payments")
+def get_estimated_payments(year: int, country: str | None = None) -> dict:
+    return {"payments": forecast_engine.list_estimated_payments(conn, year, country)}
+
+
+@app.post("/years/{year}/estimated-payments")
+def create_estimated_payment(year: int, body: EstimatedPaymentBody) -> dict:
+    try:
+        return forecast_engine.add_estimated_payment(conn, year, body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.delete("/estimated-payments/{payment_id}")
+def remove_estimated_payment(payment_id: int) -> dict:
+    forecast_engine.delete_estimated_payment(conn, payment_id)
+    return {"deleted": payment_id}
+
+
+@app.get("/years/{year}/forecast")
+def get_year_forecast(year: int, country: str | None = None, annualize: bool = True) -> dict:
+    try:
+        return forecast_engine.compute_year_forecast(
+            conn, year, country_code=country, annualize=annualize
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 # =======================================================================

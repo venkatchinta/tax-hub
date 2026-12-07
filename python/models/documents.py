@@ -10,6 +10,8 @@ DOC_TYPES = [
     "tax_return_state",
     "irs_transcript",
     "W-2",
+    "paystub",
+    "monthly_brokerage_statement",
     "1099-B",
     "1099-DA",
     "1099-DIV",
@@ -29,6 +31,10 @@ DOC_TYPES = [
     "vehicle_purchase",
     "foreign_account_statement",
     "K-1",
+    "in_form16",
+    "in_ais_26as",
+    "in_capital_gains",
+    "in_itr",
     "unknown",
 ]
 
@@ -37,6 +43,8 @@ CATEGORY_FOR_DOC_TYPE = {
     "tax_return_state": "returns",
     "irs_transcript": "returns",
     "W-2": "income",
+    "paystub": "income",
+    "monthly_brokerage_statement": "income",
     "1099-B": "income",
     "1099-DA": "income",
     "1099-DIV": "income",
@@ -45,6 +53,10 @@ CATEGORY_FOR_DOC_TYPE = {
     "1099-MISC": "income",
     "1099-R": "income",
     "K-1": "income",
+    "in_form16": "income",
+    "in_ais_26as": "income",
+    "in_capital_gains": "income",
+    "in_itr": "returns",
     "1098": "primary_home",
     "property_tax_statement": "primary_home",
     "hoa_statement": "rental",
@@ -277,6 +289,69 @@ class IRSTranscript(BaseDoc):
     account_balance: float | None = None
 
 
+class Paystub(BaseDoc):
+    statement_month: str | None = Field(None, description="Pay period month YYYY-MM")
+    pay_date: str | None = None
+    gross_pay_ytd: float | None = Field(None, description="Year-to-date gross / taxable wages")
+    federal_tax_withheld_ytd: float | None = None
+    state_tax_withheld_ytd: float | None = None
+    pre_tax_retirement_ytd: float | None = None
+    hsa_contributions_ytd: float | None = None
+
+
+class MonthlyBrokerageStatement(BaseDoc):
+    account_number: str | None = None
+    statement_month: str | None = Field(None, description="Statement month YYYY-MM")
+    short_term_gain_loss_ytd: float | None = None
+    long_term_gain_loss_ytd: float | None = None
+    ordinary_dividends_ytd: float | None = None
+    qualified_dividends_ytd: float | None = None
+    interest_income_ytd: float | None = None
+    foreign_tax_paid_ytd: float | None = None
+    federal_tax_withheld_ytd: float | None = None
+    unrealized_gain_loss: float | None = None
+
+
+class IndiaForm16(BaseDoc):
+    employer_tan: str | None = None
+    assessment_year: str | None = None
+    gross_salary: float | None = None
+    standard_deduction: float | None = None
+    chapter_via_deductions: float | None = None
+    net_taxable_income: float | None = None
+    tds_deducted: float | None = None
+
+
+class IndiaAIS26AS(BaseDoc):
+    assessment_year: str | None = None
+    salary_income: float | None = None
+    interest_income: float | None = None
+    dividend_income: float | None = None
+    tds_total: float | None = None
+    advance_tax_paid: float | None = None
+
+
+class IndiaCapitalGainsStatement(BaseDoc):
+    statement_month: str | None = Field(None, description="Optional YYYY-MM for mid-year P&L statements")
+    short_term_gain_loss: float | None = None
+    long_term_gain_loss: float | None = None
+    dividend_income: float | None = None
+    unrealized_gain_loss: float | None = None
+
+
+class IndiaITR(BaseDoc):
+    itr_form: str | None = Field(None, description="ITR-1, ITR-2, ITR-3, or ITR-4")
+    assessment_year: str | None = None
+    regime: str | None = Field(None, description="new or old")
+    gross_total_income: float | None = None
+    total_income: float | None = None
+    total_tax_liability: float | None = None
+    total_taxes_paid: float | None = None
+    refund_amount: float | None = None
+    tax_payable: float | None = None
+    filed_date: str | None = None
+
+
 class GenericDocument(BaseDoc):
     summary: str | None = Field(None, description="One-sentence description of the document")
     total_amount: float | None = None
@@ -287,6 +362,8 @@ SCHEMA_FOR_DOC_TYPE: dict[str, type[BaseDoc]] = {
     "tax_return_state": StateTaxReturn,
     "irs_transcript": IRSTranscript,
     "W-2": W2,
+    "paystub": Paystub,
+    "monthly_brokerage_statement": MonthlyBrokerageStatement,
     "1099-B": Form1099B,
     "1099-DA": Form1099DA,
     "1099-DIV": Form1099DIV,
@@ -306,6 +383,10 @@ SCHEMA_FOR_DOC_TYPE: dict[str, type[BaseDoc]] = {
     "charitable_receipt": CharitableReceipt,
     "vehicle_purchase": VehiclePurchase,
     "foreign_account_statement": ForeignAccountStatement,
+    "in_form16": IndiaForm16,
+    "in_ais_26as": IndiaAIS26AS,
+    "in_capital_gains": IndiaCapitalGainsStatement,
+    "in_itr": IndiaITR,
     "unknown": GenericDocument,
 }
 

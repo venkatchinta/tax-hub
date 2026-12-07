@@ -24,6 +24,7 @@ from crypto import form8949
 from issues import engine as issues_engine
 from models import schedule_e
 from output import collect, render
+from security import auth, vault
 
 log = logging.getLogger(__name__)
 
@@ -215,9 +216,13 @@ def _bundle(conn, data_root: Path, tax_year: int, out_dir: Path, data: dict) -> 
         return None
 
     path = out_dir / f"source_documents_{tax_year}.zip"
+    vkey = auth.get_vault_key()
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         for src, arcname in present:
-            archive.write(src, arcname)
+            if vault.is_encrypted_file(src):
+                archive.writestr(arcname, vault.read_file_bytes(src, vkey))
+            else:
+                archive.write(src, arcname)
         missing = [str(src) for src, _ in entries if not src.exists()]
         if missing:
             archive.writestr(

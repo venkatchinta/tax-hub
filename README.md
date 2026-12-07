@@ -186,7 +186,7 @@ The expense review queue is built for speed:
 ### Tests
 
 ```bash
-npm run test:python             # 210 tests, no local model server required
+npm run test:python             # 213 tests, no local model server required
 python scripts/privacy_check.py --mode repo
 ```
 
@@ -235,7 +235,8 @@ Electron main  ──spawns──▶  Python sidecar (FastAPI, 127.0.0.1)
 |---|---|
 | `electron/` | Main process, preload bridge, sidecar lifecycle |
 | `renderer/` | React UI — Setup, Dashboard, DocumentReview, RentalExpenses, ScheduleESummary, Crypto, Carryforwards, Issues, Package, Settings |
-| `python/server.py` | FastAPI routes |
+| `python/server.py` | FastAPI routes, per-launch session token guard, and lock middleware |
+| `python/security/` | `scrypt` passphrase lock, idle auto-lock, OS Keychain quick-unlock, and AES-256-GCM encrypted file vault |
 | `python/llm/` | Pluggable LLM backends (LM Studio, Ollama, llama.cpp, vLLM, Jan + opt-in Google Gemini & Anthropic Claude), OS keyring secrets, PII redaction, and hybrid routing |
 | `python/pipeline.py` | Document ingestion: hash → read → classify → extract → validate → file → embed |
 | `python/carryforwards.py` | Deterministic multi-year loss carryforwards & MACRS rental depreciation schedules |
@@ -457,6 +458,11 @@ why the summary and your bank statements can differ and still both be right.
 | GET/PUT | `/settings/llm` | View or save LLM connector settings (local servers + opt-in Google Gemini / Anthropic Claude, hybrid routing, PII redaction) |
 | POST | `/settings/llm/test` | Probe a candidate provider/URL/key and discover available models without saving |
 | DELETE | `/settings/llm/api-key/{provider}` | Remove a stored cloud API key from the OS keychain |
+| GET | `/auth/status` | App lock state, idle auto-lock timeout, and AES-256-GCM vault status |
+| POST | `/auth/setup` | Enable passphrase lock and optionally encrypt existing documents/receipts at rest |
+| POST | `/auth/unlock` | Unlock the app with passphrase (or OS Keychain quick-unlock) |
+| POST | `/auth/lock` | Lock immediately and clear the in-memory vault decryption key |
+| PUT | `/auth/settings` | Rotate passphrase/rekey vault, toggle AES-256-GCM encryption, or disable lock |
 | GET | `/doc-types` | Supported document types |
 | GET | `/years` | Configured tax years and default active year |
 | GET/PUT | `/years/{year}/profile` | Tax profile; saving regenerates the checklist |

@@ -38,9 +38,24 @@ export default function Settings({ onSaved }) {
   const [error, setError] = useState(null);
   const [savedBanner, setSavedBanner] = useState(null);
 
+  // Security & Encrypted Vault state
+  const [authStatus, setAuthStatus] = useState(null);
+  const [secBusy, setSecBusy] = useState(false);
+  const [secError, setSecError] = useState(null);
+  const [secBanner, setSecBanner] = useState(null);
+  const [secForm, setSecForm] = useState({
+    passphrase: '',
+    confirm: '',
+    current_passphrase: '',
+    new_passphrase: '',
+    idle_timeout_minutes: 15,
+    encrypt_vault: true,
+    keychain_unlock: false,
+  });
+
   const load = async () => {
     try {
-      const res = await api.llmSettings();
+      const [res, sec] = await Promise.all([api.llmSettings(), api.authStatus()]);
       setPresets(res.presets || []);
       setForm({ ...res.config, api_key: res.config?.is_cloud ? '' : (res.config?.api_key || '') });
       setCustomTermsText((res.config?.custom_redaction_terms || []).join(', '));
@@ -48,12 +63,89 @@ export default function Settings({ onSaved }) {
       setKeyStatuses(res.key_statuses || {});
       setKeyringAvailable(Boolean(res.keyring_available));
       setUsageSteps(res.model_usage || []);
+      setAuthStatus(sec);
+      setSecForm((f) => ({
+        ...f,
+        idle_timeout_minutes: sec.idle_timeout_minutes ?? 15,
+        encrypt_vault: sec.auth_enabled ? Boolean(sec.vault_encryption_enabled) : true,
+        keychain_unlock: Boolean(sec.keychain_unlock_enabled),
+      }));
     } catch (err) {
       setError(err.message);
     }
   };
 
   useEffect(() => { load(); }, []);
+
+  const enableLock = async (e) => {
+    e.preventDefault();
+    setSecError(null);
+    setSecBanner(null);
+    if (secForm.passphrase.length < 6) {
+      setSecError('Passphrase must be at least 6 characters.');
+      return;
+    }
+    if (secForm.passphrase !== secForm.confirm) {
+      setSecError('Passphrases do not match.');
+      return;
+    }
+    setSecBusy(true);
+    try {
+      const res = await api.authSetup({
+        passphrase: secForm.passphrase,
+        idle_timeout_minutes: Number(secForm.idle_timeout_minutes),
+        encrypt_vault: Boolean(secForm.encrypt_vault),
+        keychain_unlock: Boolean(secForm.keychain_unlock),
+      });
+      setAuthStatus(res.status);
+      setSecForm((f) => ({ ...f, passphrase: '', confirm: '', current_passphrase: '', new_passphrase: '' }));
+      const mig = res.migration?.processed
+        ? ` Encrypted ${res.migration.processed} existing file(s) with AES-256-GCM.`
+        : '';
+      setSecBanner(`App lock enabled.${mig}`);
+      onSaved?.();
+    } catch (err) {
+      setSecError(err.message);
+    } finally {
+      setSecBusy(false);
+    }
+  };
+
+  const updateLock = async (e, disableAuth = false) => {
+    e.preventDefault();
+    setSecError(null);
+    setSecBanner(null);
+    if (!secForm.current_passphrase) {
+      setSecError('Enter your current passphrase to change security settings.');
+      return;
+    }
+    setSecBusy(true);
+    try {
+      const res = await api.authUpdateSettings({
+        current_passphrase: secForm.current_passphrase,
+        new_passphrase: !disableAuth && secForm.new_passphrase ? secForm.new_passphrase : null,
+        idle_timeout_minutes: Number(secForm.idle_timeout_minutes),
+        encrypt_vault: Boolean(secForm.encrypt_vault),
+        keychain_unlock: Boolean(secForm.keychain_unlock),
+        disable_auth: disableAuth,
+      });
+      setAuthStatus(res.status);
+      setSecForm((f) => ({ ...f, current_passphrase: '', new_passphrase: '' }));
+      const mig = res.migration?.processed
+        ? ` (${res.migration.action}: ${res.migration.processed} file(s))`
+        : '';
+      setSecBanner(
+        disableAuth
+          ? `App lock disabled${mig}.`
+          : `Security settings updated${mig}.`,
+      );
+      onSaved?.();
+    } catch (err) {
+      setSecError(err.message);
+    } finally {
+      setSecBusy(false);
+    }
+  };
 
   const applyPreset = (preset) => {
     setError(null);
@@ -176,6 +268,218 @@ export default function Settings({ onSaved }) {
         <div className="mb-4">
           <Notice tone="info" onDismiss={() => setSavedBanner(null)}>{savedBanner}</Notice>
         </div>
+      )}
+
+      {authStatus && (
+        <section className="mb-6 rounded-sm border border-rule bg-paper p-7">
+          <div className="mb-4 flex items-start justify-between gap-4">
+            <div>
+              <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink/45">
+                Security &amp; encrypted vault
+              </p>
+              <h2 className="mt-0.5 text-[16px] font-medium text-ink">
+                App Lock &amp; AES-256-GCM File Encryption
+              </h2>
+              <p className="mt-1 text-[13px] text-ink/60">
+                Protect local access with a passphrase lock screen, idle auto-lock, and optional
+                AES-256-GCM encryption at rest for all stored tax PDFs and receipts.
+              </p>
+            </div>
+            <div className="flex shrink-0 gap-1.5 font-mono text-[10px] uppercase tracking-[0.1em]">
+              <span
+                className={`rounded-sm px-2 py-1 ${
+                  authStatus.auth_enabled
+                    ? 'bg-verified/15 text-verified'
+                    : 'border border-rule text-ink/50'
+                }`}
+              >
+                {authStatus.auth_enabled ? 'Lock Active' : 'Lock Off'}
+              </span>
+              {authStatus.vault_encryption_enabled && (
+                <span className="rounded-sm bg-ink px-2 py-1 text-paper">
+                  AES-256-GCM Vault
+                </span>
+              )}
+            </div>
+          </div>
+
+          {secError && (
+            <div className="mb-4">
+              <Notice tone="error" onDismiss={() => setSecError(null)}>{secError}</Notice>
+            </div>
+          )}
+          {secBanner && (
+            <div className="mb-4">
+              <Notice tone="info" onDismiss={() => setSecBanner(null)}>{secBanner}</Notice>
+            </div>
+          )}
+
+          {!authStatus.auth_enabled ? (
+            <form onSubmit={enableLock} className="space-y-3">
+              <div className="grid grid-cols-3 gap-3">
+                <label className="block">
+                  <span className="mb-1 block text-[11px] uppercase tracking-[0.09em] text-ink/60">
+                    Passphrase (min 6 chars)
+                  </span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={secForm.passphrase}
+                    onChange={(e) => setSecForm((f) => ({ ...f, passphrase: e.target.value }))}
+                    placeholder="Choose passphrase"
+                    className="w-full rounded-sm border border-rule bg-paper px-3 py-2 text-[13px] text-ink outline-none focus:border-ledger"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] uppercase tracking-[0.09em] text-ink/60">
+                    Confirm passphrase
+                  </span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={secForm.confirm}
+                    onChange={(e) => setSecForm((f) => ({ ...f, confirm: e.target.value }))}
+                    placeholder="Repeat passphrase"
+                    className="w-full rounded-sm border border-rule bg-paper px-3 py-2 text-[13px] text-ink outline-none focus:border-ledger"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] uppercase tracking-[0.09em] text-ink/60">
+                    Idle auto-lock
+                  </span>
+                  <select
+                    value={secForm.idle_timeout_minutes}
+                    onChange={(e) => setSecForm((f) => ({ ...f, idle_timeout_minutes: Number(e.target.value) }))}
+                    className="w-full rounded-sm border border-rule bg-paper px-2.5 py-2 text-[13px] text-ink outline-none focus:border-ledger"
+                  >
+                    <option value={5}>5 minutes</option>
+                    <option value={15}>15 minutes</option>
+                    <option value={30}>30 minutes</option>
+                    <option value={60}>60 minutes</option>
+                    <option value={0}>Never</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap gap-6 pt-1">
+                <label className="flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(secForm.encrypt_vault)}
+                    onChange={(e) => setSecForm((f) => ({ ...f, encrypt_vault: e.target.checked }))}
+                    className="h-4 w-4 accent-ledger"
+                  />
+                  <span className="text-[13px] text-ink">
+                    Encrypt stored PDFs &amp; receipts at rest (AES-256-GCM)
+                  </span>
+                </label>
+                {authStatus.keyring_available && (
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(secForm.keychain_unlock)}
+                      onChange={(e) => setSecForm((f) => ({ ...f, keychain_unlock: e.target.checked }))}
+                      className="h-4 w-4 accent-ledger"
+                    />
+                    <span className="text-[13px] text-ink">Allow OS Keychain quick-unlock</span>
+                  </label>
+                )}
+              </div>
+
+              <div className="flex justify-end pt-2">
+                <Button type="submit" disabled={secBusy}>
+                  {secBusy ? 'Enabling…' : 'Enable app lock'}
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={(e) => updateLock(e, false)} className="space-y-3">
+              <div className="grid grid-cols-3 gap-3">
+                <label className="block">
+                  <span className="mb-1 block text-[11px] uppercase tracking-[0.09em] text-ink/60">
+                    Current passphrase (required)
+                  </span>
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    value={secForm.current_passphrase}
+                    onChange={(e) => setSecForm((f) => ({ ...f, current_passphrase: e.target.value }))}
+                    placeholder="Current passphrase"
+                    className="w-full rounded-sm border border-rule bg-paper px-3 py-2 text-[13px] text-ink outline-none focus:border-ledger"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] uppercase tracking-[0.09em] text-ink/60">
+                    New passphrase (optional)
+                  </span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={secForm.new_passphrase}
+                    onChange={(e) => setSecForm((f) => ({ ...f, new_passphrase: e.target.value }))}
+                    placeholder="Leave blank to keep current"
+                    className="w-full rounded-sm border border-rule bg-paper px-3 py-2 text-[13px] text-ink outline-none focus:border-ledger"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] uppercase tracking-[0.09em] text-ink/60">
+                    Idle auto-lock
+                  </span>
+                  <select
+                    value={secForm.idle_timeout_minutes}
+                    onChange={(e) => setSecForm((f) => ({ ...f, idle_timeout_minutes: Number(e.target.value) }))}
+                    className="w-full rounded-sm border border-rule bg-paper px-2.5 py-2 text-[13px] text-ink outline-none focus:border-ledger"
+                  >
+                    <option value={5}>5 minutes</option>
+                    <option value={15}>15 minutes</option>
+                    <option value={30}>30 minutes</option>
+                    <option value={60}>60 minutes</option>
+                    <option value={0}>Never</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap gap-6 pt-1">
+                <label className="flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(secForm.encrypt_vault)}
+                    onChange={(e) => setSecForm((f) => ({ ...f, encrypt_vault: e.target.checked }))}
+                    className="h-4 w-4 accent-ledger"
+                  />
+                  <span className="text-[13px] text-ink">
+                    Encrypt stored PDFs &amp; receipts at rest (AES-256-GCM)
+                  </span>
+                </label>
+                {authStatus.keyring_available && (
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(secForm.keychain_unlock)}
+                      onChange={(e) => setSecForm((f) => ({ ...f, keychain_unlock: e.target.checked }))}
+                      className="h-4 w-4 accent-ledger"
+                    />
+                    <span className="text-[13px] text-ink">Allow OS Keychain quick-unlock</span>
+                  </label>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="danger"
+                  disabled={secBusy}
+                  onClick={(e) => updateLock(e, true)}
+                >
+                  Disable lock &amp; decrypt vault
+                </Button>
+                <Button type="submit" disabled={secBusy}>
+                  {secBusy ? 'Updating…' : 'Update security'}
+                </Button>
+              </div>
+            </form>
+          )}
+        </section>
       )}
 
       <form onSubmit={save} className="space-y-6 rounded-sm border border-rule bg-paper p-7">

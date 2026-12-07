@@ -1,6 +1,6 @@
 const { app, BrowserWindow, dialog, shell, ipcMain } = require('electron');
 const path = require('path');
-const { startSidecar, stopSidecar, sidecarPort } = require('./python-sidecar');
+const { startSidecar, stopSidecar, sidecarPort, sidecarToken } = require('./python-sidecar');
 
 const isDev = !app.isPackaged;
 let mainWindow = null;
@@ -38,6 +38,7 @@ function createWindow() {
 }
 
 ipcMain.handle('sidecar:port', () => sidecarPort());
+ipcMain.handle('sidecar:token', () => sidecarToken());
 
 ipcMain.handle('shell:openDataFolder', async (_event, folderPath) => {
   await shell.openPath(folderPath);

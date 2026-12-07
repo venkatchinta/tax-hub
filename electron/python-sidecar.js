@@ -1,4 +1,5 @@
 const { spawn } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
@@ -6,6 +7,7 @@ const { app } = require('electron');
 
 let child = null;
 let port = 8756;
+const sessionToken = crypto.randomBytes(32).toString('hex');
 
 function findFreePort(start) {
   return new Promise((resolve) => {
@@ -56,7 +58,7 @@ async function startSidecar({ isDev }) {
 
   child = spawn(pythonCommand(isDev), ['server.py', '--port', String(port), '--data-root', dataRoot], {
     cwd: scriptDir,
-    env: { ...process.env, PYTHONUNBUFFERED: '1' },
+    env: { ...process.env, PYTHONUNBUFFERED: '1', TAXHUB_SESSION_TOKEN: sessionToken },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -78,5 +80,6 @@ function stopSidecar() {
 }
 
 const sidecarPort = () => port;
+const sidecarToken = () => sessionToken;
 
-module.exports = { startSidecar, stopSidecar, sidecarPort };
+module.exports = { startSidecar, stopSidecar, sidecarPort, sidecarToken };

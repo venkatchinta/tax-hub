@@ -310,6 +310,27 @@ export const api = {
     return request(`/years/${year}/forecast?${params}`);
   },
 
+  // ---- MCP Connectors & Curated Marketplace ----
+
+  mcpCatalog: () => request('/mcp/catalog'),
+  mcpConnectors: () => request('/mcp/connectors'),
+  saveMcpConnector: (body) =>
+    request('/mcp/connectors', { method: 'POST', body: JSON.stringify(body) }),
+  deleteMcpConnector: (id) =>
+    request(`/mcp/connectors/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testMcpConnector: (id) =>
+    request(`/mcp/connectors/${encodeURIComponent(id)}/test`, { method: 'POST' }),
+  previewMcpYtd: (id, body) =>
+    request(`/mcp/connectors/${encodeURIComponent(id)}/preview-ytd`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  commitMcpYtd: (year, snapshot) =>
+    request(`/years/${year}/mcp/import-ytd`, {
+      method: 'POST',
+      body: JSON.stringify({ snapshot }),
+    }),
+
   async packageFileUrl(packageId, filename) {
     return tokenizedUrl(`/packages/${packageId}/files/${encodeURIComponent(filename)}`);
   },

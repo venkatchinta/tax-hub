@@ -266,7 +266,13 @@ export default function App() {
         )}
         {view === 'crypto' && <Crypto year={year} />}
         {view === 'carryforwards' && <Carryforwards year={year} />}
-        {view === 'forecast' && <Forecast year={year} onOpenSetup={() => setView('setup')} />}
+        {view === 'forecast' && (
+          <Forecast
+            year={year}
+            onOpenSetup={() => setView('setup')}
+            onOpenSettings={() => setView('settings')}
+          />
+        )}
         {view === 'package' && (
           <Package year={year} onOpenIssues={() => setView('issues')} />
         )}
@@ -280,7 +286,7 @@ export default function App() {
           />
         )}
         {view === 'settings' && (
-          <Settings onSaved={() => boot(year)} />
+          <Settings year={year} onSaved={() => boot(year)} />
         )}
       </main>
     </div>

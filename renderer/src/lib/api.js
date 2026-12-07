@@ -281,6 +281,35 @@ export const api = {
   authUpdateSettings: (body) =>
     request('/auth/settings', { method: 'PUT', body: JSON.stringify(body) }),
 
+  // ---- Multi-country tax rules, YTD snapshots & Forecast ----
+
+  taxCountries: (year) => request(`/tax-rules/countries${year ? `?year=${year}` : ''}`),
+  ytdSnapshots: (year, country) =>
+    request(`/years/${year}/ytd-snapshots${country ? `?country=${encodeURIComponent(country)}` : ''}`),
+  saveYtdSnapshot: (year, body) =>
+    request(`/years/${year}/ytd-snapshots`, { method: 'POST', body: JSON.stringify(body) }),
+  deleteYtdSnapshot: (id) => request(`/ytd-snapshots/${id}`, { method: 'DELETE' }),
+  async importYtdCsv(year, file, { sourceLabel, month, countryCode } = {}) {
+    const form = new FormData();
+    form.append('file', file);
+    if (sourceLabel) form.append('source_label', sourceLabel);
+    if (month) form.append('month', month);
+    if (countryCode) form.append('country_code', countryCode);
+    return request(`/years/${year}/ytd-snapshots/import-csv`, { method: 'POST', body: form });
+  },
+  syncYtdDocs: (year) => request(`/years/${year}/ytd-snapshots/sync-docs`, { method: 'POST' }),
+  estimatedPayments: (year, country) =>
+    request(`/years/${year}/estimated-payments${country ? `?country=${encodeURIComponent(country)}` : ''}`),
+  addEstimatedPayment: (year, body) =>
+    request(`/years/${year}/estimated-payments`, { method: 'POST', body: JSON.stringify(body) }),
+  deleteEstimatedPayment: (id) => request(`/estimated-payments/${id}`, { method: 'DELETE' }),
+  forecast: (year, { country, annualize = true } = {}) => {
+    const params = new URLSearchParams();
+    if (country) params.set('country', country);
+    params.set('annualize', annualize ? 'true' : 'false');
+    return request(`/years/${year}/forecast?${params}`);
+  },
+
   async packageFileUrl(packageId, filename) {
     return tokenizedUrl(`/packages/${packageId}/files/${encodeURIComponent(filename)}`);
   },

@@ -4,7 +4,54 @@ from __future__ import annotations
 from models.profile import TaxProfile
 
 
+def _build_india(profile: TaxProfile) -> list[dict]:
+    items: list[dict] = []
+
+    def add(category: str, doc_type: str, label: str, source: str | None = None) -> None:
+        items.append(
+            {"category": category, "doc_type": doc_type, "label": label, "expected_source": source}
+        )
+
+    if profile.expect_federal_return or profile.is_prior_year_archive:
+        add("returns", "in_itr", "Filed Income Tax Return (ITR)")
+
+    if profile.is_prior_year_archive:
+        return items
+
+    for employer in profile.employers:
+        if employer.expects_w2:
+            add("income", "in_form16", f"Form 16 from {employer.name}", employer.name)
+
+    for account in profile.brokerages:
+        if account.expects_1099_b or account.expects_1099_div:
+            add("income", "in_capital_gains", f"Capital Gains & Dividend Statement — {account.institution}", account.institution)
+
+    add("income", "in_ais_26as", "AIS / Form 26AS Annual Information Statement")
+
+    for rental in profile.rentals:
+        add("rental", "property_tax_statement", f"Municipal / property tax receipt — {rental.label}", rental.label)
+        add("rental", "insurance_statement", f"Insurance statement — {rental.label}", rental.label)
+
+    if profile.has_foreign_accounts:
+        countries = [c.strip() for c in profile.foreign_account_countries if c.strip()]
+        for country in countries or ["Foreign"]:
+            add(
+                "other",
+                "foreign_account_statement",
+                f"Foreign asset statement — {country} (Schedule FA)",
+                country,
+            )
+
+    for exchange in profile.crypto_exchanges:
+        add("other", "unknown", f"VDA / Crypto transaction CSV — {exchange}", exchange)
+
+    return items
+
+
 def build(profile: TaxProfile) -> list[dict]:
+    if (profile.country_code or "US").strip().upper() == "IN":
+        return _build_india(profile)
+
     items: list[dict] = []
 
     def add(category: str, doc_type: str, label: str, source: str | None = None) -> None:

@@ -32,6 +32,7 @@ export default function Settings({ onSaved }) {
   const [keyStatuses, setKeyStatuses] = useState({});
   const [keyringAvailable, setKeyringAvailable] = useState(true);
   const [usageSteps, setUsageSteps] = useState([]);
+  const [countries, setCountries] = useState([]);
   const [customTermsText, setCustomTermsText] = useState('');
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -55,7 +56,11 @@ export default function Settings({ onSaved }) {
 
   const load = async () => {
     try {
-      const [res, sec] = await Promise.all([api.llmSettings(), api.authStatus()]);
+      const [res, sec, ctry] = await Promise.all([
+        api.llmSettings(),
+        api.authStatus(),
+        api.taxCountries().catch(() => ({ countries: [] })),
+      ]);
       setPresets(res.presets || []);
       setForm({ ...res.config, api_key: res.config?.is_cloud ? '' : (res.config?.api_key || '') });
       setCustomTermsText((res.config?.custom_redaction_terms || []).join(', '));
@@ -63,6 +68,7 @@ export default function Settings({ onSaved }) {
       setKeyStatuses(res.key_statuses || {});
       setKeyringAvailable(Boolean(res.keyring_available));
       setUsageSteps(res.model_usage || []);
+      setCountries(ctry?.countries || []);
       setAuthStatus(sec);
       setSecForm((f) => ({
         ...f,
@@ -921,6 +927,48 @@ export default function Settings({ onSaved }) {
                   </tr>
                 );
               })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="mt-8 rounded-sm border border-rule bg-paper p-6">
+        <h2 className="font-mono text-[11px] uppercase tracking-[0.14em] text-ink/55">
+          Country Tax Rules Registry (Phase 1: USA &amp; India)
+        </h2>
+        <p className="mt-1 text-[13px] text-ink/60">
+          Deterministic tax rule modules installed locally under{' '}
+          <code className="font-mono text-[12px]">python/tax_rules/</code>. Select your active
+          jurisdiction per tax year in Profile Setup.
+        </p>
+
+        <div className="mt-4 overflow-hidden rounded-sm border border-rule">
+          <table className="w-full text-[13px]">
+            <thead>
+              <tr className="border-b border-rule text-left font-mono text-[10px] uppercase tracking-[0.12em] text-ink/50">
+                <th className="px-4 py-2.5">Country</th>
+                <th className="px-3 py-2.5">Fiscal Year</th>
+                <th className="px-3 py-2.5">Currency</th>
+                <th className="px-3 py-2.5">Supported Regimes</th>
+              </tr>
+            </thead>
+            <tbody>
+              {countries.map((c) => (
+                <tr key={c.code} className="border-b border-rule/60 last:border-0">
+                  <td className="px-4 py-2.5 font-medium text-ink">
+                    {c.name} ({c.code})
+                  </td>
+                  <td className="px-3 py-2.5 font-mono text-[12px] text-ink/70">
+                    {c.fiscal_year_start_month === 4 ? 'Apr 1 – Mar 31' : 'Jan 1 – Dec 31'}
+                  </td>
+                  <td className="px-3 py-2.5 font-mono text-[12px] text-ink/70">
+                    {c.currency_symbol} {c.currency_code}
+                  </td>
+                  <td className="px-3 py-2.5 text-ink/70">
+                    {(c.tax_regimes || []).map((r) => r.label).join('; ')}
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>

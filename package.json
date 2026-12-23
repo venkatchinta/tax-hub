@@ -8,8 +8,13 @@
     "postinstall": "npm --prefix renderer install",
     "dev": "concurrently -k -n vite,electron -c cyan,magenta \"npm --prefix renderer run dev\" \"wait-on tcp:5173 && electron .\"",
     "build:renderer": "npm --prefix renderer run build",
+    "build:icons": "python scripts/build_icons.py",
+    "build:sidecar": "python scripts/build_sidecar.py --smoke-test",
     "start": "npm run build:renderer && electron .",
     "dist": "npm run build:renderer && electron-builder",
+    "dist:win": "npm run build:renderer && electron-builder --win --x64 --publish never",
+    "dist:mac:arm64": "npm run build:renderer && electron-builder --mac --arm64 --publish never",
+    "dist:mac:x64": "npm run build:renderer && electron-builder --mac --x64 --publish never",
     "test:python": "python -m pytest python/tests -q",
     "setup:python": "pip install -r python/requirements.txt"
   },
@@ -22,11 +27,58 @@
   "build": {
     "appId": "com.local.taxhub",
     "productName": "Tax Document Hub",
-    "files": ["electron/**/*", "renderer/dist/**/*"],
-    "extraResources": [
-      { "from": "python", "to": "python", "filter": ["**/*", "!__pycache__", "!tests"] }
+    "directories": {
+      "buildResources": "build/icons",
+      "output": "dist"
+    },
+    "files": [
+      "electron/**/*",
+      "renderer/dist/**/*"
     ],
-    "win": { "target": "nsis" },
-    "linux": { "target": "AppImage", "category": "Office" }
+    "extraResources": [
+      {
+        "from": "build/sidecar",
+        "to": "sidecar",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icons/icon.ico",
+      "artifactName": "Tax-Document-Hub-${version}-Windows-${arch}-Setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Tax Document Hub"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.finance",
+      "icon": "build/icons/icon.png",
+      "artifactName": "Tax-Document-Hub-${version}-macOS-${arch}.${ext}",
+      "hardenedRuntime": false
+    },
+    "dmg": {
+      "title": "Tax Document Hub ${version}"
+    },
+    "linux": {
+      "target": "AppImage",
+      "category": "Office"
+    }
   }
 }

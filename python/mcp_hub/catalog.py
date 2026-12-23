@@ -11,8 +11,15 @@ def _template_script_path() -> str:
 
 def get_marketplace_catalog() -> list[dict]:
     """Return curated local MCP templates and verified Antigravity Marketplace integrations."""
-    script_path = _template_script_path()
+    is_frozen = bool(getattr(sys, "frozen", False))
     py_exe = sys.executable or "python"
+    starter_args = ["--mcp-broker-stdio", "--demo"] if is_frozen else [_template_script_path(), "--demo"]
+    starter_notes = (
+        "Replace --demo with --csv-dir <your-local-csv-folder> to read real exports locally "
+        "(runs directly through the bundled Tax Document Hub sidecar)."
+        if is_frozen
+        else "Replace --demo with --csv-dir <your-local-csv-folder> to read real exports locally."
+    )
 
     return [
         {
@@ -38,13 +45,13 @@ def get_marketplace_catalog() -> list[dict]:
                 "name": "Local Broker YTD (Starter)",
                 "transport": "stdio",
                 "command": py_exe,
-                "args": [script_path, "--demo"],
+                "args": starter_args,
                 "env_keys": [],
                 "source_label": "Local Broker MCP",
                 "country_code": "US",
                 "catalog_id": "taxhub-local-broker-ytd",
                 "read_only": True,
-                "notes": "Replace --demo with --csv-dir <your-local-csv-folder> to read real exports locally.",
+                "notes": starter_notes,
             },
         },
         {

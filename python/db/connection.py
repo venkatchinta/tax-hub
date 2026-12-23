@@ -4,11 +4,25 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
+import sys
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-MIGRATIONS_DIR = Path(__file__).parent / "migrations"
+
+def _resolve_migrations_dir() -> Path:
+    local = Path(__file__).parent / "migrations"
+    if local.is_dir():
+        return local
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = Path(meipass) / "db" / "migrations"
+        if bundled.is_dir():
+            return bundled
+    return local
+
+
+MIGRATIONS_DIR = _resolve_migrations_dir()
 EMBED_DIM = 768
 
 _vec_available: bool | None = None

@@ -50,8 +50,9 @@ app.whenReady().then(async () => {
   } catch (err) {
     dialog.showErrorBox(
       'Backend did not start',
-      `The Python service could not start.\n\n${err.message}\n\n` +
-        'Check that Python 3.11+ is installed and that dependencies are installed:\n' +
+      `The local backend service could not start.\n\n${err.message}\n\n` +
+        'If running a packaged installer, try reinstalling the latest release.\n' +
+        'If running from source (dev mode), verify Python 3.11+ and dependencies:\n' +
         '  pip install -r python/requirements.txt'
     );
     app.quit();

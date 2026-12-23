@@ -175,6 +175,27 @@ This runs `scripts/privacy_check.py` automatically on every `git commit` and
 `git push` so real tax documents, financial CSVs, SSNs/EINs, or secrets cannot
 leave your machine.
 
+### Packaging & Installers (Windows & macOS)
+
+Tax Document Hub builds self-contained desktop installers with a bundled
+PyInstaller backend (`taxhub-sidecar`), React UI, and Electron shell — **no
+Python or pip installation is required on the end user's machine**:
+
+- **Windows (`x64`):** `Tax-Document-Hub-<version>-Windows-x64-Setup.exe` (NSIS installer with desktop & Start Menu shortcuts)
+- **macOS (`arm64` Apple Silicon & optional `x64` Intel):** `Tax-Document-Hub-<version>-macOS-<arch>.dmg` and `.zip`
+
+**Build via GitHub Actions (`.github/workflows/release.yml`):**
+
+1. **Manual build (downloadable artifacts):** Open **Actions → Package Desktop Installers → Run workflow**.
+2. **Tag a GitHub Release:**
+   ```bash
+   git tag v1.0.0
+   git push origin v1.0.0
+   ```
+   When all jobs pass, installers and `SHA256SUMS-*.txt` checksums are attached automatically to the GitHub Release.
+
+> **Note on code signing:** Builds succeed unsigned by default. To enable Windows/macOS signing and notarization, add optional repository secrets: `CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID`. On unsigned macOS builds, right-click the app → **Open** (or clear quarantine via System Settings → Privacy & Security) on first launch.
+
 ### Running the backend on its own
 
 ```bash

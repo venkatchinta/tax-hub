@@ -1532,6 +1532,13 @@ def commit_mcp_ytd(year: int, body: MCPCommitYTDBody) -> dict:
 
 
 def main() -> None:
+    if "--mcp-broker-stdio" in sys.argv[1:]:
+        remaining = [arg for arg in sys.argv[1:] if arg != "--mcp-broker-stdio"]
+        from mcp_hub.broker_stdio import run_stdio_server
+
+        run_stdio_server(remaining)
+        return
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=int(os.environ.get("TAXHUB_PORT", 8756)))
     parser.add_argument("--data-root", default=os.environ.get("TAXHUB_DATA_ROOT", str(DATA_ROOT)))

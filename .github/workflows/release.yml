@@ -1,0 +1,202 @@
+name: Package Desktop Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      include_intel_mac:
+        description: "Also build macOS Intel (x64) installer alongside Apple Silicon (arm64) and Windows (x64)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Preflight (Privacy & Python Tests)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "python/requirements.txt"
+
+      - name: Run privacy guardrail
+        run: python scripts/privacy_check.py --mode repo
+
+      - name: Install Python dependencies
+        run: pip install -r python/requirements.txt
+
+      - name: Run pytest suite
+        run: python -m pytest python/tests -q
+
+  package:
+    name: Build ${{ matrix.os_label }} Installer
+    needs: preflight
+    continue-on-error: ${{ matrix.allow_fail }}
+    runs-on: ${{ matrix.runs_on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os_label: windows-x64
+            runs_on: windows-latest
+            platform: win
+            arch: x64
+            eb_args: "--win --x64 --publish never"
+            allow_fail: false
+          - os_label: macos-arm64
+            runs_on: macos-14
+            platform: mac
+            arch: arm64
+            eb_args: "--mac --arm64 --publish never"
+            allow_fail: false
+          - os_label: macos-x64
+            runs_on: macos-15-intel
+            platform: mac
+            arch: x64
+            eb_args: "--mac --x64 --publish never"
+            allow_fail: true
+
+    steps:
+      - name: Check whether Intel macOS build is requested
+        id: guard
+        shell: bash
+        run: |
+          if [ "${{ matrix.os_label }}" = "macos-x64" ] && [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.include_intel_mac }}" != "true" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "python/requirements.txt"
+
+      - name: Set up Node.js
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: |
+            package-lock.json
+            renderer/package-lock.json
+
+      - name: Install Python dependencies and PyInstaller
+        if: steps.guard.outputs.skip != 'true'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r python/requirements.txt pyinstaller
+
+      - name: Generate desktop app icons
+        if: steps.guard.outputs.skip != 'true'
+        run: python scripts/build_icons.py
+
+      - name: Build and smoke-test standalone sidecar
+        if: steps.guard.outputs.skip != 'true'
+        run: python scripts/build_sidecar.py --smoke-test
+
+      - name: Install Node and renderer dependencies
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          npm_config_ignore_scripts: "false"
+        run: |
+          npm ci
+          npm --prefix renderer ci
+
+      - name: Build React renderer
+        if: steps.guard.outputs.skip != 'true'
+        run: npm run build:renderer
+
+      - name: Package installer with electron-builder
+        if: steps.guard.outputs.skip != 'true'
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "${CSC_LINK:-}" ]; then
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          npx electron-builder ${{ matrix.eb_args }}
+
+      - name: Generate SHA-256 checksums
+        if: steps.guard.outputs.skip != 'true'
+        shell: bash
+        run: |
+          python - <<'EOF'
+          import hashlib
+          from pathlib import Path
+
+          dist = Path("dist")
+          files = sorted(
+              p for p in dist.iterdir()
+              if p.is_file() and p.suffix.lower() in {".exe", ".dmg", ".zip", ".appimage"}
+          )
+          lines = []
+          for p in files:
+              h = hashlib.sha256(p.read_bytes()).hexdigest()
+              lines.append(f"{h}  {p.name}")
+          out = dist / "SHA256SUMS-${{ matrix.os_label }}.txt"
+          out.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+          print(out.read_text(encoding="utf-8"))
+          EOF
+
+      - name: Upload installer artifacts
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tax-document-hub-${{ matrix.os_label }}
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            dist/*.exe
+            dist/*.dmg
+            dist/*.zip
+            dist/*.blockmap
+            dist/SHA256SUMS-*.txt
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download packaged installers
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/*.exe
+            release-assets/*.dmg
+            release-assets/*.zip
+            release-assets/*.blockmap
+            release-assets/SHA256SUMS-*.txt

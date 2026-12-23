@@ -35,6 +35,11 @@ function waitForHealth(p, timeoutMs = 30000) {
   });
 }
 
+function bundledSidecarPath() {
+  const exe = process.platform === 'win32' ? 'taxhub-sidecar.exe' : 'taxhub-sidecar';
+  return path.join(process.resourcesPath, 'sidecar', exe);
+}
+
 function pythonCommand(isDev) {
   if (process.env.TAXHUB_PYTHON) return process.env.TAXHUB_PYTHON;
   if (isDev) {
@@ -50,14 +55,20 @@ function pythonCommand(isDev) {
 async function startSidecar({ isDev }) {
   port = await findFreePort(8756);
 
-  const scriptDir = isDev
-    ? path.join(__dirname, '..', 'python')
-    : path.join(process.resourcesPath, 'python');
-
   const dataRoot = path.join(app.getPath('documents'), 'TaxHub');
+  const bundled = !isDev ? bundledSidecarPath() : null;
+  const useBundled = Boolean(bundled && fs.existsSync(bundled));
 
-  child = spawn(pythonCommand(isDev), ['server.py', '--port', String(port), '--data-root', dataRoot], {
-    cwd: scriptDir,
+  const spawnCmd = useBundled ? bundled : pythonCommand(isDev);
+  const spawnArgs = useBundled
+    ? ['--port', String(port), '--data-root', dataRoot]
+    : ['server.py', '--port', String(port), '--data-root', dataRoot];
+  const spawnCwd = useBundled
+    ? path.dirname(bundled)
+    : (isDev ? path.join(__dirname, '..', 'python') : path.join(process.resourcesPath, 'python'));
+
+  child = spawn(spawnCmd, spawnArgs, {
+    cwd: spawnCwd,
     env: { ...process.env, PYTHONUNBUFFERED: '1', TAXHUB_SESSION_TOKEN: sessionToken },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

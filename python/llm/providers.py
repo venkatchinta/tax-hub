@@ -49,7 +49,7 @@ class BaseLocalProvider(ABC):
         stored, _ = secrets.get_api_key(self.config.provider)
         return stored
 
-    def _client(self, timeout: float) -> httpx.Client:
+    def _client(self, timeout: float | httpx.Timeout) -> httpx.Client:
         headers: dict[str, str] = {}
         key = self._resolve_api_key()
         if key:
@@ -86,7 +86,7 @@ class OllamaProvider(BaseLocalProvider):
 
     def probe(self) -> tuple[bool, list[str], str | None]:
         try:
-            with self._client(5.0) as c:
+            with self._client(httpx.Timeout(timeout=5.0, connect=0.75)) as c:
                 resp = c.get("/api/tags")
                 resp.raise_for_status()
                 models = [m["name"] for m in resp.json().get("models", []) if m.get("name")]
@@ -145,7 +145,7 @@ class OpenAICompatibleProvider(BaseLocalProvider):
 
     def probe(self) -> tuple[bool, list[str], str | None]:
         try:
-            with self._client(5.0) as c:
+            with self._client(httpx.Timeout(timeout=5.0, connect=0.75)) as c:
                 resp = c.get("/models")
                 resp.raise_for_status()
                 body = resp.json()

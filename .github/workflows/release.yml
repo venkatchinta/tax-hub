@@ -54,7 +54,7 @@ jobs:
             eb_args: "--win --x64 --publish never"
             allow_fail: false
           - os_label: macos-arm64
-            runs_on: macos-14
+            runs_on: macos-15
             platform: mac
             arch: arm64
             eb_args: "--mac --arm64 --publish never"

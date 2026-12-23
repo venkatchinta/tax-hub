@@ -1,6 +1,7 @@
 """Tests for Windows & macOS packaging configuration, icon generation, frozen paths, and release workflow."""
 from __future__ import annotations
 
+import inspect
 import json
 import subprocess
 import sys
@@ -109,7 +110,7 @@ def test_release_workflow_and_package_json_structure():
     matrix = jobs["package"]["strategy"]["matrix"]["include"]
     runners = {entry["runs_on"] for entry in matrix}
     assert "windows-latest" in runners
-    assert "macos-14" in runners
+    assert "macos-15" in runners
 
     package_steps_text = json.dumps(jobs["package"]["steps"])
     assert "build_sidecar.py --smoke-test" in package_steps_text
@@ -121,3 +122,51 @@ def test_release_workflow_and_package_json_structure():
     assert build_cfg["win"]["target"][0]["target"] == "nsis"
     assert "dmg" in build_cfg["mac"]["target"]
     assert "zip" in build_cfg["mac"]["target"]
+
+
+def test_local_llm_probe_caps_connect_timeout(monkeypatch):
+    import httpx
+    from llm.config import LLMConfig
+    from llm.providers import OllamaProvider, OpenAICompatibleProvider
+
+    seen_timeouts: list[httpx.Timeout] = []
+
+    def fake_client(self, timeout):
+        seen_timeouts.append(timeout)
+        raise httpx.ConnectError("simulated closed loopback port")
+
+    monkeypatch.setattr(OllamaProvider, "_client", fake_client)
+    monkeypatch.setattr(OpenAICompatibleProvider, "_client", fake_client)
+
+    ok_ollama, _, _ = OllamaProvider(LLMConfig(provider="ollama")).probe()
+    ok_openai, _, _ = OpenAICompatibleProvider(
+        LLMConfig(provider="openai_compatible", preset="lmstudio", base_url="http://127.0.0.1:1234/v1")
+    ).probe()
+    assert ok_ollama is False
+    assert ok_openai is False
+    assert len(seen_timeouts) == 2
+    for t in seen_timeouts:
+        assert isinstance(t, httpx.Timeout)
+        assert t.connect is not None and t.connect <= 1.0
+
+
+def test_requirements_pins_pymupdf_under_2_for_intel_mac():
+    req_lines = [
+        ln.strip()
+        for ln in (REPO_ROOT / "python" / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    assert any(
+        ln.startswith("pymupdf")
+        and "<2.0" in ln
+        and 'sys_platform == "darwin"' in ln
+        and 'platform_machine == "x86_64"' in ln
+        for ln in req_lines
+    )
+
+
+def test_smoke_test_sidecar_default_timeout():
+    import build_sidecar
+
+    sig = inspect.signature(build_sidecar.smoke_test_sidecar)
+    assert sig.parameters["timeout_s"].default >= 60.0

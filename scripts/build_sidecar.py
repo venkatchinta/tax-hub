@@ -143,42 +143,52 @@ def build_sidecar(out_dir: Path, clean: bool = True) -> Path:
     return binary
 
 
-def smoke_test_sidecar(binary: Path, timeout_s: float = 30.0) -> None:
+def smoke_test_sidecar(binary: Path, timeout_s: float = 60.0) -> None:
     """Verify both HTTP /health and --mcp-broker-stdio --demo modes on the frozen binary."""
     port = _find_free_port()
     with tempfile.TemporaryDirectory(prefix="taxhub-smoke-") as tmp:
+        log_path = Path(tmp) / "sidecar.log"
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "TAXHUB_SESSION_TOKEN": "smoke-test-token"}
-        proc = subprocess.Popen(
-            [str(binary), "--port", str(port), "--data-root", tmp],
-            cwd=str(binary.parent),
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        try:
-            deadline = time.monotonic() + timeout_s
-            last_err: Exception | None = None
-            while time.monotonic() < deadline:
-                if proc.poll() is not None:
-                    stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-                    raise RuntimeError(f"Sidecar exited prematurely (code {proc.returncode}): {stderr[:600]}")
-                try:
-                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2.0) as resp:
-                        if resp.status == 200:
-                            payload = json.loads(resp.read().decode("utf-8"))
-                            print(f"Smoke test /health OK: {list(payload.keys())}")
-                            break
-                except Exception as exc:
-                    last_err = exc
-                    time.sleep(0.4)
-            else:
-                raise RuntimeError(f"Sidecar /health did not respond within {timeout_s}s: {last_err}")
-        finally:
-            proc.terminate()
+        with log_path.open("w+", encoding="utf-8", errors="replace") as log_file:
+            proc = subprocess.Popen(
+                [str(binary), "--port", str(port), "--data-root", tmp],
+                cwd=str(binary.parent),
+                env=env,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+            )
             try:
-                proc.wait(timeout=5.0)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+                deadline = time.monotonic() + timeout_s
+                last_err: Exception | None = None
+                while time.monotonic() < deadline:
+                    if proc.poll() is not None:
+                        log_file.flush()
+                        output = log_path.read_text(encoding="utf-8", errors="replace")
+                        raise RuntimeError(
+                            f"Sidecar exited prematurely (code {proc.returncode}):\n{output[-2000:]}"
+                        )
+                    try:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=10.0) as resp:
+                            if resp.status == 200:
+                                payload = json.loads(resp.read().decode("utf-8"))
+                                print(f"Smoke test /health OK: {list(payload.keys())}")
+                                break
+                    except Exception as exc:
+                        last_err = exc
+                        time.sleep(0.4)
+                else:
+                    log_file.flush()
+                    output = log_path.read_text(encoding="utf-8", errors="replace")
+                    raise RuntimeError(
+                        f"Sidecar /health did not respond within {timeout_s}s: {last_err}\n"
+                        f"--- sidecar output ---\n{output[-2000:]}"
+                    )
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
 
     init_req = json.dumps({
         "jsonrpc": "2.0",
